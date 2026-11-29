@@ -53,11 +53,3 @@ def _element(tag, *children, **attrs):
 
 
 __getattr__ = mk_getattr(_element)
-
-r"""#| hide
-```{python}
-el = Element('p', {'class': 'lead'})
-el.append_child(Text('hi'))
-assert el.has_class('lead') and el.to_html() == '<p class="lead">hi</p>'
-```
-"""

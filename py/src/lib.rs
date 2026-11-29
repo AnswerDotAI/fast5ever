@@ -360,6 +360,11 @@ fn parse(py: Python<'_>, html: &str) -> PyResult<Py<Document>> {
 /// Parse an HTML fragment as children of `context` and return a `Document` holding the parsed nodes.
 ///
 /// Defaults to `context='body'` (matching `innerHTML`); pass a table context such as `context='tbody'` when parsing `<tr>` rows.
+///
+/// ```{python}
+/// rows = parse_fragment('<tr><td>cell</td></tr>', context='tbody')
+/// assert rows.to_html() == '<tr><td>cell</td></tr>'
+/// ```
 #[pyfunction]
 #[pyo3(signature = (html, context="body"))]
 fn parse_fragment(py: Python<'_>, html: &str, context: &str) -> PyResult<Py<Document>> {

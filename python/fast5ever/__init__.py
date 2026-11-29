@@ -1,6 +1,6 @@
 r"""Parse, inspect, mutate, and serialize WHATWG-compliant HTML5 trees in Python, backed by Servo's `html5ever`.
 
-```python
+```{python}
 frag = parse_fragment('<p>one<p>two')
 frag.to_html()                            # '<p>one</p><p>two</p>'
 [c.name for c in frag.children]           # ['p', 'p']
@@ -9,7 +9,7 @@ frag.children[0].attrs['class'] = 'lead'  # live mapping writes straight to the 
 
 Capitalized module attributes act as element factories using `fastcore.xml` attribute naming (`cls` becomes `class`, underscores become hyphens). Positional strings become escaped `Text` nodes, while `fastcore.xml.Safe` and `fastcore.basics.NotStr` values parse as HTML fragments in the new element's context:
 
-```python
+```{python}
 from fast5ever import Div, Span
 
 Div(Span('hello', cls='lead'), data_kind='demo').to_html()
@@ -53,3 +53,11 @@ def _element(tag, *children, **attrs):
 
 
 __getattr__ = mk_getattr(_element)
+
+r"""#| hide
+```{python}
+el = Element('p', {'class': 'lead'})
+el.append_child(Text('hi'))
+assert el.has_class('lead') and el.to_html() == '<p class="lead">hi</p>'
+```
+"""

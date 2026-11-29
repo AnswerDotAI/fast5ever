@@ -26,6 +26,9 @@ Repository = "https://github.com/AnswerDotAI/fast5ever"
 Issues = "https://github.com/AnswerDotAI/fast5ever/issues"
 
 Documentation = "https://AnswerDotAI.github.io/fast5ever/"
+
+[project.entry-points.nbdev]
+fast5ever = "fast5ever._modidx:d"
 [tool.maturin]
 manifest-path = "py/Cargo.toml"
 python-source = "python"

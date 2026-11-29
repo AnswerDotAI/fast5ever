@@ -1,5 +1,4 @@
-//! Vec-indexed arena DOM: html5ever's `TreeSink` on the parse side, its
-//! `Serialize` on the way back out, and a small mutation surface between.
+//! Vec-indexed arena DOM: html5ever's `TreeSink` on the parse side, its `Serialize` on the way back out, and a small mutation surface between.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -52,8 +51,7 @@ impl fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
-/// A parsed HTML tree. Node ids index into `nodes`; id 0 is the document
-/// (for fragments, the fragment root). Ids stay valid for the life of the
+/// A parsed HTML tree. Node ids index into `nodes`; id 0 is the document (for fragments, the fragment root). Ids stay valid for the life of the
 /// `Dom`: detached nodes remain in the arena as orphans.
 #[derive(Debug, Clone)]
 pub struct Dom { pub nodes: Vec<Node>, pub quirks_mode: QuirksMode }
@@ -73,8 +71,7 @@ impl Dom {
     /// Direct element children in source order, in any namespace. Does not enter template contents.
     pub fn element_children(&self, id: NodeId) -> Vec<NodeId> { self.children(id).iter().copied().filter(|&c| self.tag(c).is_some()).collect() }
 
-    /// Local element name, regardless of namespace; `None` for non-elements.
-    /// Use `is_tag` when matching a name in a particular namespace.
+    /// Local element name, regardless of namespace; `None` for non-elements. Use `is_tag` when matching a name in a particular namespace.
     pub fn tag(&self, id: NodeId) -> Option<&str> { match &self.get(id).data { NodeData::Element { name, .. } => Some(&name.local), _ => None } }
 
     /// Match an exact local name and namespace URL. `None` means the HTML namespace.
@@ -101,8 +98,7 @@ impl Dom {
         out
     }
 
-    /// The children serialization walks: a template element's contents stand in
-    /// for its (always empty) structural children.
+    /// The children serialization walks: a template element's contents stand in for its (always empty) structural children.
     fn serial_children(&self, id: NodeId) -> &[NodeId] {
         match &self.nodes[id].data { NodeData::Element { template_contents: Some(t), .. } => &self.nodes[*t].children, _ => &self.nodes[id].children }
     }
@@ -124,8 +120,7 @@ impl Dom {
     /// Create a detached comment node.
     pub fn create_comment(&mut self, text: &str) -> NodeId { self.push(NodeData::Comment { contents: text.to_string() }) }
 
-    /// Deep-copy `id` (and its subtree) from `other` into this arena, returning
-    /// the copy's id, detached. The importing side of a cross-tree splice.
+    /// Deep-copy `id` (and its subtree) from `other` into this arena, returning the copy's id, detached. The importing side of a cross-tree splice.
     pub fn import(&mut self, other: &Dom, id: NodeId) -> NodeId {
         let data = match &other.nodes[id].data {
             NodeData::Element { name, attrs, template_contents } => {
@@ -149,8 +144,7 @@ impl Dom {
         match &self.nodes[id].data { NodeData::Element { attrs, .. } => attrs.iter().find(|(n, _)| attr_name(n) == name).map(|(_, v)| v.as_str()), _ => None }
     }
 
-    /// Set an attribute by qualified name, preserving its namespace and position.
-    /// A new attribute has no namespace; this does not resolve namespace prefixes.
+    /// Set an attribute by qualified name, preserving its namespace and position. A new attribute has no namespace; this does not resolve namespace prefixes.
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) -> Result<(), DomError> {
         match &mut self.nodes[id].data {
             NodeData::Element { attrs, .. } => {
@@ -198,9 +192,7 @@ impl Dom {
         }
     }
 
-    /// The ids an insertion of `child` will actually splice in: a document
-    /// node inserts its children (fragment-splice semantics) and is left
-    /// empty; anything else inserts itself.
+    /// The ids an insertion of `child` will actually splice in: a document node inserts its children (fragment-splice semantics) and is left empty; anything else inserts itself.
     fn splice_ids(&mut self, child: NodeId) -> Vec<NodeId> {
         if matches!(self.nodes[child].data, NodeData::Document) {
             let kids = std::mem::take(&mut self.nodes[child].children);
@@ -216,12 +208,10 @@ impl Dom {
         }
     }
 
-    /// Append `child` as `parent`'s last child. A document node splices its
-    /// children instead (and is left empty).
+    /// Append `child` as `parent`'s last child. A document node splices its children instead (and is left empty).
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> { self.insert_before(parent, child, None) }
 
-    /// Insert `child` before `reference` (`None` appends). A document node
-    /// splices its children instead (and is left empty).
+    /// Insert `child` before `reference` (`None` appends). A document node splices its children instead (and is left empty).
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError> {
         if self.is_ancestor(child, parent) && !matches!(self.nodes[child].data, NodeData::Document) { return Err(DomError::WouldCycle); }
         let ids = self.splice_ids(child);
@@ -240,8 +230,7 @@ impl Dom {
         Ok(())
     }
 
-    /// Replace an element with its contents, preserving their order. Template
-    /// contents are spliced just like ordinary children.
+    /// Replace an element with its contents, preserving their order. Template contents are spliced just like ordinary children.
     pub fn unwrap(&mut self, id: NodeId) -> Result<(), DomError> {
         let parent = self.nodes[id].parent.ok_or(DomError::NotAChild)?;
         let content = match &self.nodes[id].data {
@@ -257,8 +246,7 @@ impl Dom {
 
     // --- output ---
 
-    /// Serialize: elements include themselves, document nodes serialize their
-    /// children (the fragment/document markup).
+    /// Serialize: elements include themselves, document nodes serialize their children (the fragment/document markup).
     pub fn to_html(&self, id: NodeId) -> String {
         let scope = match self.nodes[id].data { NodeData::Document => TraversalScope::ChildrenOnly(None), _ => TraversalScope::IncludeNode };
         let mut buf = Vec::new();
@@ -465,8 +453,7 @@ fn drive<S: TokenSink>(tok: &Tokenizer<S>, html: &str) {
     tok.end();
 }
 
-/// Parse a complete HTML document. Nesting is capped Chromium-style at
-/// [`MAX_DEPTH`](crate::MAX_DEPTH): deeper content parses flattened at the cap.
+/// Parse a complete HTML document. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH): deeper content parses flattened at the cap.
 pub fn parse(html: &str) -> Dom {
     let tb = TreeBuilder::new(Sink::new(), TreeBuilderOpts::default());
     let tok = Tokenizer::new(DepthCap::new(tb), TokenizerOpts::default());
@@ -474,10 +461,7 @@ pub fn parse(html: &str) -> Dom {
     tok.sink.into_inner().sink.finish()
 }
 
-/// Parse an HTML fragment as the children of a `context` element (spec
-/// fragment parsing; `"body"` matches what browsers do for `innerHTML` on
-/// ordinary content). The result's document node holds the fragment's nodes
-/// directly. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH).
+/// Parse an HTML fragment as the children of a `context` element (spec fragment parsing; `"body"` matches what browsers do for `innerHTML` on ordinary content). The result's document node holds the fragment's nodes directly. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH).
 pub fn parse_fragment(html: &str, context: &str) -> Dom {
     let sink = Sink::new();
     let name = QualName::new(None, ns!(html), LocalName::from(context));
@@ -489,8 +473,7 @@ pub fn parse_fragment(html: &str, context: &str) -> Dom {
     into_fragment(tok.sink.into_inner().sink.finish())
 }
 
-/// Fragment parses wrap their content in a synthetic `<html>` element: splice
-/// that wrapper's children up into the document node.
+/// Fragment parses wrap their content in a synthetic `<html>` element: splice that wrapper's children up into the document node.
 fn into_fragment(mut dom: Dom) -> Dom {
     let wrapper = dom.nodes[DOCUMENT].children.iter().copied().find(|&c| matches!(dom.nodes[c].data, NodeData::Element { .. }));
     if let Some(w) = wrapper {

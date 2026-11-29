@@ -1,6 +1,4 @@
-"""fast5ever behavior tests. Expected strings are the WHATWG serialization
-algorithm's spelling (what a browser's innerHTML produces), since fast5ever
-serializes with html5ever's own serializer."""
+"""fast5ever behavior tests. Expected strings are the WHATWG serialization algorithm's spelling (what a browser's innerHTML produces), since fast5ever serializes with html5ever's own serializer."""
 import pytest
 from fast5ever import Comment, Doctype, Document, Element, Node, Text, parse, parse_fragment
 

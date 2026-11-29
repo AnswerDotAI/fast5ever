@@ -1,16 +1,6 @@
-//! Blink-style nesting cap. Browsers bound DOM depth (Chromium flattens at
-//! 512); html5ever does not, and its tree builder's open-elements scans make
-//! adversarially deep input quadratic. This token filter sits between the
-//! tokenizer and the tree builder, swallowing start tags beyond [`MAX_DEPTH`]
-//! (and their matching end tags), so deep content parses flattened at the cap
-//! in linear time, roughly as Chromium renders it.
+//! Blink-style nesting cap. Browsers bound DOM depth (Chromium flattens at 512); html5ever does not, and its tree builder's open-elements scans make adversarially deep input quadratic. This token filter sits between the tokenizer and the tree builder, swallowing start tags beyond [`MAX_DEPTH`] (and their matching end tags), so deep content parses flattened at the cap in linear time, roughly as Chromium renders it.
 //!
-//! Depth tracking is an approximation of the tree builder's stack (like
-//! Chromium's own construction-site cap): void and foreign self-closing tags
-//! do not deepen, and elements that implicitly close a same-named sibling
-//! (`p`, `li`, `td`, ...) do not count sibling runs toward depth. Beyond the
-//! cap, swallowed raw-text elements (e.g. a 513-deep `script`) lose their
-//! raw-text tokenizer mode; their content still parses, just as markup.
+//! Depth tracking is an approximation of the tree builder's stack (like Chromium's own construction-site cap): void and foreign self-closing tags do not deepen, and elements that implicitly close a same-named sibling (`p`, `li`, `td`, ...) do not count sibling runs toward depth. Beyond the cap, swallowed raw-text elements (e.g. a 513-deep `script`) lose their raw-text tokenizer mode; their content still parses, just as markup.
 
 use std::cell::RefCell;
 
@@ -28,8 +18,7 @@ fn is_void(name: &str) -> bool {
     )
 }
 
-/// Elements whose start tag implicitly closes an open same-named element, so
-/// sibling runs of sloppy markup (`<p><p><p>...`) don't count toward depth.
+/// Elements whose start tag implicitly closes an open same-named element, so sibling runs of sloppy markup (`<p><p><p>...`) don't count toward depth.
 fn closes_same(name: &str) -> bool {
     matches!(
         name, "p" | "li" | "dt" | "dd" | "tr" | "td" | "th" | "option" | "optgroup" | "caption" | "colgroup" | "thead" | "tbody" | "tfoot" | "h1" | "h2" | "h3"

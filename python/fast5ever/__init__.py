@@ -18,6 +18,7 @@ Div(Span('hello', cls='lead'), data_kind='demo').to_html()
 
 Tree mutations keep all node handles valid. Inserting a `Document` splices its children and leaves it empty, and inserting a node from another tree deep-copies it. Invalid mutations (such as renaming or unwrapping a non-element, writing non-element attributes, or replacing a detached node) raise `ValueError`; missing HTML attribute lookups raise `AttributeError`; missing `Attrs` keys raise `KeyError`.
 """
+# - title: HTML5 parsing and DOM
 
 from fastcore.basics import NotStr
 from fastcore.xml import attrmap, mk_getattr

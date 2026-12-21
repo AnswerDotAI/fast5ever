@@ -75,6 +75,10 @@ impl Node {
         if Arc::ptr_eq(&self.dom, &other.dom) { other.id }
         else { let foreign = other.dom.read().unwrap(); self.dom.write().unwrap().import(&foreign, other.id) }
     }
+
+    fn reference_id(&self, node: &Node) -> PyResult<NodeId> {
+        Arc::ptr_eq(&self.dom, &node.dom).then_some(node.id).ok_or_else(|| py_error(DomError::NotAChild))
+    }
 }
 
 #[pymethods]
@@ -171,30 +175,25 @@ impl Node {
     /// Append `child` as the last child.
     ///
     /// A `Document` splices its children in and is left empty; a node from another tree is deep-copied first.
-    fn append_child(&self, child: &Node) -> PyResult<()> {
-        let id = self.local_id(child);
-        self.dom.write().unwrap().append_child(self.id, id).map_err(py_error)?;
-        Ok(())
-    }
+    fn append_child(&self, child: &Node) -> PyResult<()> { self.insert_before(child, None) }
 
     /// Insert `child` before `reference`, or append when `reference` is `None`.
     ///
     /// Uses the same splice and cross-tree copy rules as `append_child`.
     #[pyo3(signature = (child, reference=None))]
     fn insert_before(&self, child: &Node, reference: Option<&Node>) -> PyResult<()> {
+        let reference = reference.map(|r| self.reference_id(r)).transpose()?;
         let id = self.local_id(child);
-        let reference = reference.map(|r| r.id);
-        self.dom.write().unwrap().insert_before(self.id, id, reference).map_err(py_error)?;
-        Ok(())
+        self.dom.write().unwrap().insert_before(self.id, id, reference).map_err(py_error)
     }
 
     /// Replace child `old` with `new` using the same splice and copy rules as `append_child`.
     ///
     /// `old` is detached from the tree and its handle remains valid.
     fn replace_child(&self, new: &Node, old: &Node) -> PyResult<()> {
+        let old = self.reference_id(old)?;
         let id = self.local_id(new);
-        self.dom.write().unwrap().replace_child(self.id, id, old.id).map_err(py_error)?;
-        Ok(())
+        self.dom.write().unwrap().replace_child(self.id, id, old).map_err(py_error)
     }
 
     /// Replace this node through its parent (splicing when `new` is a `Document`).
@@ -203,8 +202,7 @@ impl Node {
     fn replace(&self, new: &Node) -> PyResult<()> {
         let parent = self.dom.read().unwrap().parent(self.id).ok_or_else(|| PyValueError::new_err("cannot replace a detached node"))?;
         let id = self.local_id(new);
-        self.dom.write().unwrap().replace_child(parent, id, self.id).map_err(py_error)?;
-        Ok(())
+        self.dom.write().unwrap().replace_child(parent, id, self.id).map_err(py_error)
     }
 
     /// Replace this element with its children. Raises `ValueError` when detached or not an element.

@@ -132,6 +132,12 @@ def test_structure_mutation():
     li_b = parse_fragment('<li>b</li>', context='ul').children[0]
     ul.insert_before(li_b, ul.children[1])
     assert frag.to_html() == '<ul><li>a</li><li>b</li><li>c</li></ul>'
+    a,b,c = ul.children
+    with pytest.raises(ValueError): ul.insert_before(a, b.children[0])
+    assert ul.children == [a,b,c]
+    ul.insert_before(a, c)
+    assert ul.children == [b,a,c]
+    ul.insert_before(a, b)
     ul.children[0].detach()
     assert frag.to_html() == '<ul><li>b</li><li>c</li></ul>'
     repl = parse_fragment('<li>z</li>', context='ul').children[0]
@@ -190,12 +196,14 @@ def test_cross_tree_copy():
     b.children[0].append_child(a.children[0])
     assert b.to_html() == '<div><p>text</p></div>'
     assert a.to_html() == '<p>text</p>'  # source tree untouched: cross-tree moves copy
+    with pytest.raises(ValueError): b.replace_child(Text('no'), a.children[0])
 
 
 def test_cycle_rejected():
     frag = parse_fragment('<div><span>s</span></div>')
     div = frag.children[0]
     with pytest.raises(ValueError): div.children[0].append_child(div)
+    with pytest.raises(ValueError): div.append_child(frag)
 
 
 def test_template():

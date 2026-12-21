@@ -192,41 +192,28 @@ impl Dom {
         }
     }
 
-    /// The ids an insertion of `child` will actually splice in: a document node inserts its children (fragment-splice semantics) and is left empty; anything else inserts itself.
-    fn splice_ids(&mut self, child: NodeId) -> Vec<NodeId> {
-        if matches!(self.nodes[child].data, NodeData::Document) {
-            let kids = std::mem::take(&mut self.nodes[child].children);
-            for &k in &kids { self.nodes[k].parent = None; }
-            kids
-        } else { self.detach(child); vec![child] }
-    }
-
-    fn insert_ids(&mut self, parent: NodeId, index: usize, ids: &[NodeId]) {
-        for (off, &id) in ids.iter().enumerate() {
-            self.nodes[parent].children.insert(index + off, id);
-            self.nodes[id].parent = Some(parent);
-        }
-    }
-
     /// Append `child` as `parent`'s last child. A document node splices its children instead (and is left empty).
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> { self.insert_before(parent, child, None) }
 
     /// Insert `child` before `reference` (`None` appends). A document node splices its children instead (and is left empty).
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError> {
-        if self.is_ancestor(child, parent) && !matches!(self.nodes[child].data, NodeData::Document) { return Err(DomError::WouldCycle); }
-        let ids = self.splice_ids(child);
-        let index = match reference {
-            None => self.nodes[parent].children.len(), Some(r) => self.nodes[parent].children.iter().position(|&c| c == r).ok_or(DomError::NotAChild)?
+        if self.is_ancestor(child, parent) { return Err(DomError::WouldCycle); }
+        let children = self.children(parent);
+        let mut index = match reference { None => children.len(), Some(r) => children.iter().position(|&c| c == r).ok_or(DomError::NotAChild)? };
+        let ids = if matches!(self.nodes[child].data, NodeData::Document) { std::mem::take(&mut self.nodes[child].children) } else {
+            if self.parent(child) == Some(parent) && children[..index].contains(&child) { index -= 1; }
+            self.detach(child);
+            vec![child]
         };
-        self.insert_ids(parent, index, &ids);
+        for &id in &ids { self.nodes[id].parent = Some(parent); }
+        self.nodes[parent].children.splice(index..index, ids);
         Ok(())
     }
 
     /// Replace `old` (a child of `parent`) with `new`; `old` is detached.
     pub fn replace_child(&mut self, parent: NodeId, new: NodeId, old: NodeId) -> Result<(), DomError> {
-        if new == old { return Ok(()); }
         self.insert_before(parent, new, Some(old))?;
-        self.detach(old);
+        if new != old { self.detach(old); }
         Ok(())
     }
 

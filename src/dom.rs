@@ -36,15 +36,15 @@ pub struct Node { pub parent: Option<NodeId>, pub children: Vec<NodeId>, pub dat
 
 /// A structural mutation that cannot be applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DomError { NotAChild, WouldCycle, NotAnElement, NotTextual }
+pub enum DomError { Detached, NotAChild, WouldCycle, NotAnElement, NotTextual }
 
 impl fmt::Display for DomError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DomError::NotAChild => write!(f, "reference node is not a child of this node"),
+            DomError::Detached => write!(f, "node is detached"), DomError::NotAChild => write!(f, "reference node is not a child of this node"),
             DomError::WouldCycle => { write!(f, "inserting a node inside itself would create a cycle") }
             DomError::NotAnElement => write!(f, "operation requires an element node"),
-            DomError::NotTextual => write!(f, "operation requires a text or comment node"),
+            DomError::NotTextual => write!(f, "operation requires a text or comment node")
         }
     }
 }
@@ -139,10 +139,11 @@ impl Dom {
 
     // --- attributes ---
 
+    /// Attributes in source order; empty for non-elements.
+    pub fn attrs(&self, id: NodeId) -> &[(QualName, String)] { match &self.nodes[id].data { NodeData::Element { attrs, .. } => attrs, _ => &[] } }
+
     /// Look up an attribute by qualified name: `href` and `xlink:href` are distinct.
-    pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
-        match &self.nodes[id].data { NodeData::Element { attrs, .. } => attrs.iter().find(|(n, _)| attr_name(n) == name).map(|(_, v)| v.as_str()), _ => None }
-    }
+    pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> { self.attrs(id).iter().find(|(n, _)| attr_name(n) == name).map(|(_, v)| v.as_str()) }
 
     /// Set an attribute by qualified name, preserving its namespace and position. A new attribute has no namespace; this does not resolve namespace prefixes.
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) -> Result<(), DomError> {
@@ -164,11 +165,11 @@ impl Dom {
         }
     }
 
-    /// Rename an element in place, keeping its attributes and children.
+    /// Rename an element in place, keeping its namespace, attributes and children.
     pub fn rename(&mut self, id: NodeId, name: &str) -> Result<(), DomError> {
-        match &mut self.nodes[id].data {
-            NodeData::Element { name: n, .. } => { *n = QualName::new(None, ns!(html), LocalName::from(name)); Ok(()) } _ => Err(DomError::NotAnElement)
-        }
+        let NodeData::Element { name: n, .. } = &mut self.nodes[id].data else { return Err(DomError::NotAnElement) };
+        n.local = LocalName::from(name);
+        Ok(())
     }
 
     // --- text ---
@@ -225,9 +226,12 @@ impl Dom {
         Ok(())
     }
 
+    /// Replace `old` with `new` through its parent, with the same rules as `replace_child`.
+    pub fn replace(&mut self, old: NodeId, new: NodeId) -> Result<(), DomError> { self.replace_child(self.parent(old).ok_or(DomError::Detached)?, new, old) }
+
     /// Replace an element with its contents, preserving their order. Template contents are spliced just like ordinary children.
     pub fn unwrap(&mut self, id: NodeId) -> Result<(), DomError> {
-        let parent = self.nodes[id].parent.ok_or(DomError::NotAChild)?;
+        let parent = self.nodes[id].parent.ok_or(DomError::Detached)?;
         let content = match &self.nodes[id].data {
             NodeData::Element { template_contents: Some(t), .. } => *t, NodeData::Element { .. } => id, _ => return Err(DomError::NotAnElement)
         };
@@ -390,9 +394,9 @@ impl TreeSink for Sink {
 
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
         let mut dom = self.0.borrow_mut();
-        let index = dom.children(*new_parent).len();
+        let end = dom.children(*new_parent).len();
         let children = std::mem::take(&mut dom.nodes[*node].children);
-        dom.splice(*new_parent, index..index, children);
+        dom.splice(*new_parent, end..end, children);
     }
 }
 

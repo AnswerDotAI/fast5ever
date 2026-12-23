@@ -341,3 +341,7 @@ def test_rename():
     div.children[0].name = 'summary'
     assert frag.to_html() == '<details class="details" open=""><summary id="x">L</summary>body</details>'
     with pytest.raises(ValueError): frag.children[0].children[1].name = 'p'  # text nodes have no settable name
+
+    svg = parse_fragment('<svg viewBox="0 0 1 1"><g/></svg>').children[0]
+    svg.children[0].name = 'path'
+    assert svg.children[0].namespace == svg.namespace and svg.to_html() == '<svg viewBox="0 0 1 1"><path></path></svg>'

@@ -91,7 +91,7 @@ impl Node {
 
     /// Element tag name, or `#document`, `#text`, `#comment`, `#doctype`, or `#pi`.
     ///
-    /// Assign `el.name = 'details'` to rename an element in place while keeping its attributes and children. Raises `ValueError` on non-elements.
+    /// Assign `el.name = 'details'` to rename an element in place while keeping its namespace, attributes and children. Raises `ValueError` on non-elements.
     #[getter]
     fn name(&self) -> String {
         match &self.dom.read().unwrap().get(self.id).data {
@@ -102,7 +102,7 @@ impl Node {
     }
 
     #[setter]
-    fn set_name(&self, value: &str) -> PyResult<()> { Ok(self.dom.write().unwrap().rename(self.id, value).map_err(py_error)?) }
+    fn set_name(&self, value: &str) -> PyResult<()> { self.dom.write().unwrap().rename(self.id, value).map_err(py_error) }
 
     /// Live `Attrs` mapping of this element's attributes in source order.
     ///
@@ -127,7 +127,7 @@ impl Node {
     }
 
     #[setter]
-    fn set_text(&self, value: &str) -> PyResult<()> { Ok(self.dom.write().unwrap().set_text(self.id, value).map_err(py_error)?) }
+    fn set_text(&self, value: &str) -> PyResult<()> { self.dom.write().unwrap().set_text(self.id, value).map_err(py_error) }
 
     /// Direct child nodes in document order.
     #[getter]
@@ -199,17 +199,10 @@ impl Node {
     /// Replace this node through its parent (splicing when `new` is a `Document`).
     ///
     /// Raises `ValueError` when this node is detached.
-    fn replace(&self, new: &Node) -> PyResult<()> {
-        let parent = self.dom.read().unwrap().parent(self.id).ok_or_else(|| PyValueError::new_err("cannot replace a detached node"))?;
-        let id = self.local_id(new);
-        self.dom.write().unwrap().replace_child(parent, id, self.id).map_err(py_error)
-    }
+    fn replace(&self, new: &Node) -> PyResult<()> { let id = self.local_id(new); self.dom.write().unwrap().replace(self.id, id).map_err(py_error) }
 
     /// Replace this element with its children. Raises `ValueError` when detached or not an element.
-    fn unwrap(&self) -> PyResult<()> {
-        if self.dom.read().unwrap().parent(self.id).is_none() { return Err(PyValueError::new_err("cannot unwrap a detached node")); }
-        Ok(self.dom.write().unwrap().unwrap(self.id).map_err(py_error)?)
-    }
+    fn unwrap(&self) -> PyResult<()> { self.dom.write().unwrap().unwrap(self.id).map_err(py_error) }
 
     /// Remove this node from its parent (no-op when already detached).
     fn detach(&self) { self.dom.write().unwrap().detach(self.id); }
@@ -272,7 +265,7 @@ pub struct Attrs { dom: Arc<RwLock<Dom>>, id: NodeId }
 impl Attrs {
     fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        if let NodeData::Element { attrs, .. } = &self.dom.read().unwrap().get(self.id).data { for (n, v) in attrs { d.set_item(attr_name(n).as_ref(), v)?; } }
+        for (n, v) in self.dom.read().unwrap().attrs(self.id) { d.set_item(attr_name(n).as_ref(), v)?; }
         Ok(d)
     }
 }
@@ -283,7 +276,7 @@ impl Attrs {
         self.dom.read().unwrap().attr(self.id, key).map(str::to_string).ok_or_else(|| PyKeyError::new_err(key.to_string()))
     }
 
-    fn __setitem__(&self, key: &str, value: &str) -> PyResult<()> { Ok(self.dom.write().unwrap().set_attr(self.id, key, value).map_err(py_error)?) }
+    fn __setitem__(&self, key: &str, value: &str) -> PyResult<()> { self.dom.write().unwrap().set_attr(self.id, key, value).map_err(py_error) }
 
     fn __delitem__(&self, key: &str) -> PyResult<()> {
         match self.dom.write().unwrap().remove_attr(self.id, key).map_err(py_error)? { Some(_) => Ok(()), None => Err(PyKeyError::new_err(key.to_string())) }
@@ -291,28 +284,18 @@ impl Attrs {
 
     fn __contains__(&self, key: &str) -> bool { self.dom.read().unwrap().attr(self.id, key).is_some() }
 
-    fn __len__(&self) -> usize { match &self.dom.read().unwrap().get(self.id).data { NodeData::Element { attrs, .. } => attrs.len(), _ => 0 } }
+    fn __len__(&self) -> usize { self.dom.read().unwrap().attrs(self.id).len() }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyIterator>> { Ok(PyList::new(py, self.keys())?.as_any().try_iter()?.unbind()) }
 
     /// Return attribute names in source order.
-    fn keys(&self) -> Vec<String> {
-        match &self.dom.read().unwrap().get(self.id).data {
-            NodeData::Element { attrs, .. } => attrs.iter().map(|(n, _)| attr_name(n).into_owned()).collect(), _ => Vec::new()
-        }
-    }
+    fn keys(&self) -> Vec<String> { self.dom.read().unwrap().attrs(self.id).iter().map(|(n, _)| attr_name(n).into_owned()).collect() }
 
     /// Return attribute values in source order.
-    fn values(&self) -> Vec<String> {
-        match &self.dom.read().unwrap().get(self.id).data { NodeData::Element { attrs, .. } => attrs.iter().map(|(_, v)| v.clone()).collect(), _ => Vec::new() }
-    }
+    fn values(&self) -> Vec<String> { self.dom.read().unwrap().attrs(self.id).iter().map(|(_, v)| v.clone()).collect() }
 
     /// Return `(name, value)` pairs in source order.
-    fn items(&self) -> Vec<(String, String)> {
-        match &self.dom.read().unwrap().get(self.id).data {
-            NodeData::Element { attrs, .. } => attrs.iter().map(|(n, v)| (attr_name(n).into_owned(), v.clone())).collect(), _ => Vec::new()
-        }
-    }
+    fn items(&self) -> Vec<(String, String)> { self.dom.read().unwrap().attrs(self.id).iter().map(|(n, v)| (attr_name(n).into_owned(), v.clone())).collect() }
 
     /// Return the value for `key`, or `default` when absent.
     #[pyo3(signature = (key, default=None))]
@@ -371,16 +354,7 @@ fn parse_fragment(py: Python<'_>, html: &str, context: &str) -> PyResult<Py<Docu
 }
 
 #[pymodule]
-fn core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<Node>()?;
-    m.add_class::<Document>()?;
-    m.add_class::<Element>()?;
-    m.add_class::<Text>()?;
-    m.add_class::<Comment>()?;
-    m.add_class::<Doctype>()?;
-    m.add_class::<Attrs>()?;
-    m.add_function(wrap_pyfunction!(parse, m)?)?;
-    m.add_function(wrap_pyfunction!(parse_fragment, m)?)?;
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    Ok(())
+mod core {
+    #[pymodule_export] use super::{Attrs, Comment, Doctype, Document, Element, Node, Text, parse, parse_fragment};
+    #[allow(non_upper_case_globals)] #[pymodule_export] const __version__: &str = env!("CARGO_PKG_VERSION");
 }

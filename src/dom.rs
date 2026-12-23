@@ -1,7 +1,7 @@
 //! Vec-indexed arena DOM: html5ever's `TreeSink` on the parse side, its `Serialize` on the way back out, and a small mutation surface between.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::{fmt, io};
 
 use html5ever::TokenizerResult;
@@ -192,6 +192,10 @@ impl Dom {
         }
     }
 
+    fn insertion_index(&self, parent: NodeId, before: Option<NodeId>) -> Result<usize, DomError> {
+        let children = self.children(parent);
+        match before { Some(id) => children.iter().position(|&c| c == id).ok_or(DomError::NotAChild), None => Ok(children.len()) }
+    }
     /// Append `child` as `parent`'s last child. A document node splices its children instead (and is left empty).
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> { self.insert_before(parent, child, None) }
 
@@ -199,15 +203,19 @@ impl Dom {
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError> {
         if self.is_ancestor(child, parent) { return Err(DomError::WouldCycle); }
         let children = self.children(parent);
-        let mut index = match reference { None => children.len(), Some(r) => children.iter().position(|&c| c == r).ok_or(DomError::NotAChild)? };
+        let mut index = self.insertion_index(parent, reference)?;
         let ids = if matches!(self.nodes[child].data, NodeData::Document) { std::mem::take(&mut self.nodes[child].children) } else {
             if self.parent(child) == Some(parent) && children[..index].contains(&child) { index -= 1; }
             self.detach(child);
             vec![child]
         };
-        for &id in &ids { self.nodes[id].parent = Some(parent); }
-        self.nodes[parent].children.splice(index..index, ids);
+        self.splice(parent, index..index, ids);
         Ok(())
+    }
+
+    fn splice(&mut self, parent: NodeId, range: std::ops::Range<usize>, ids: Vec<NodeId>) {
+        for &id in &ids { self.nodes[id].parent = Some(parent); }
+        self.nodes[parent].children.splice(range, ids);
     }
 
     /// Replace `old` (a child of `parent`) with `new`; `old` is detached.
@@ -223,8 +231,11 @@ impl Dom {
         let content = match &self.nodes[id].data {
             NodeData::Element { template_contents: Some(t), .. } => *t, NodeData::Element { .. } => id, _ => return Err(DomError::NotAnElement)
         };
-        for child in self.nodes[content].children.clone() { self.insert_before(parent, child, Some(id))?; }
-        self.detach(id);
+        if content != id && self.is_ancestor(content, parent) { return Err(DomError::WouldCycle); }
+        let pos = self.insertion_index(parent, Some(id))?;
+        let children = std::mem::take(&mut self.nodes[content].children);
+        self.nodes[id].parent = None;
+        self.splice(parent, pos..pos + 1, children);
         Ok(())
     }
 
@@ -278,55 +289,26 @@ impl Serialize for SerNode<'_> {
 
 // --- parsing ---
 
-struct Sink { nodes: RefCell<Vec<Node>>, quirks: Cell<QuirksMode> }
+#[derive(Default)]
+struct Sink(RefCell<Dom>);
 
-impl Sink {
-    fn new() -> Sink {
-        Sink { nodes: RefCell::new(vec![Node { parent: None, children: Vec::new(), data: NodeData::Document }]), quirks: Cell::new(QuirksMode::NoQuirks) }
-    }
-
-    fn push(&self, data: NodeData) -> NodeId {
-        let mut nodes = self.nodes.borrow_mut();
-        nodes.push(Node { parent: None, children: Vec::new(), data });
-        nodes.len() - 1
-    }
-
-    fn append_node(&self, parent: NodeId, child: NodeId) {
-        let mut nodes = self.nodes.borrow_mut();
-        nodes[parent].children.push(child);
-        nodes[child].parent = Some(parent);
-    }
-
-    fn append_text(&self, parent: NodeId, text: &str) {
-        {
-            let mut nodes = self.nodes.borrow_mut();
-            if let Some(&last) = nodes[parent].children.last() {
-                if let NodeData::Text { contents } = &mut nodes[last].data { contents.push_str(text); return; }
+impl Dom {
+    // The parser coalesces adjacent text. Public edits must preserve separate text handles.
+    fn insert_parsed(&mut self, parent: NodeId, before: Option<NodeId>, child: NodeOrText<NodeId>) {
+        if let NodeOrText::AppendNode(id) = &child { self.detach(*id); }
+        let children = self.children(parent);
+        let index = self.insertion_index(parent, before).expect("missing sibling");
+        let id = match child {
+            NodeOrText::AppendNode(id) => id,
+            NodeOrText::AppendText(text) => {
+                if let Some(&prev) = children[..index].last() {
+                    if let NodeData::Text { contents } = &mut self.nodes[prev].data { contents.push_str(&text); return; }
+                }
+                self.create_text(&text)
             }
-        }
-        let id = self.push(NodeData::Text { contents: text.to_string() });
-        self.append_node(parent, id);
-    }
-
-    fn insert_at(&self, parent: NodeId, index: usize, child: NodeId) {
-        let mut nodes = self.nodes.borrow_mut();
-        nodes[parent].children.insert(index, child);
-        nodes[child].parent = Some(parent);
-    }
-
-    fn detach(&self, id: NodeId) {
-        let mut nodes = self.nodes.borrow_mut();
-        if let Some(p) = nodes[id].parent.take() {
-            let pos = nodes[p].children.iter().position(|&c| c == id);
-            if let Some(pos) = pos { nodes[p].children.remove(pos); }
-        }
-    }
-
-    fn parent_and_index(&self, sibling: NodeId) -> (NodeId, usize) {
-        let nodes = self.nodes.borrow();
-        let parent = nodes[sibling].parent.expect("sibling has no parent");
-        let index = nodes[parent].children.iter().position(|&c| c == sibling).expect("sibling not among its parent's children");
-        (parent, index)
+        };
+        self.nodes[id].parent = Some(parent);
+        self.nodes[parent].children.insert(index, id);
     }
 }
 
@@ -345,90 +327,72 @@ impl TreeSink for Sink {
     type Output = Dom;
     type ElemName<'a> = OwnedElemName;
 
-    fn finish(self) -> Dom { Dom { nodes: self.nodes.into_inner(), quirks_mode: self.quirks.get() } }
+    fn finish(self) -> Dom { self.0.into_inner() }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}
 
     fn get_document(&self) -> NodeId { DOCUMENT }
 
     fn elem_name<'a>(&'a self, target: &'a NodeId) -> OwnedElemName {
-        match &self.nodes.borrow()[*target].data {
+        match &self.0.borrow().nodes[*target].data {
             NodeData::Element { name, .. } => OwnedElemName { ns: name.ns.clone(), local: name.local.clone() },
             _ => panic!("elem_name called on a non-element node"),
         }
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
-        let template_contents = flags.template.then(|| self.push(NodeData::Document));
-        self.push(NodeData::Element { name, attrs: attrs.into_iter().map(|a| (a.name, a.value.to_string())).collect(), template_contents })
+        let template_contents = flags.template.then(|| self.0.borrow_mut().push(NodeData::Document));
+        self.0.borrow_mut().push(NodeData::Element { name, attrs: attrs.into_iter().map(|a| (a.name, a.value.to_string())).collect(), template_contents })
     }
 
-    fn create_comment(&self, text: StrTendril) -> NodeId { self.push(NodeData::Comment { contents: text.to_string() }) }
+    fn create_comment(&self, text: StrTendril) -> NodeId { self.0.borrow_mut().push(NodeData::Comment { contents: text.to_string() }) }
 
     fn create_pi(&self, target: StrTendril, data: StrTendril) -> NodeId {
-        self.push(NodeData::ProcessingInstruction { target: target.to_string(), contents: data.to_string() })
+        self.0.borrow_mut().push(NodeData::ProcessingInstruction { target: target.to_string(), contents: data.to_string() })
     }
 
-    fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) {
-        match child { NodeOrText::AppendNode(id) => self.append_node(*parent, id), NodeOrText::AppendText(text) => self.append_text(*parent, &text) }
-    }
+    fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) { self.0.borrow_mut().insert_parsed(*parent, None, child); }
 
     fn append_based_on_parent_node(&self, element: &NodeId, prev_element: &NodeId, child: NodeOrText<NodeId>) {
-        let has_parent = self.nodes.borrow()[*element].parent.is_some();
+        let has_parent = self.0.borrow().nodes[*element].parent.is_some();
         if has_parent { self.append_before_sibling(element, child); } else { self.append(prev_element, child); }
     }
 
     fn append_doctype_to_document(&self, name: StrTendril, public_id: StrTendril, system_id: StrTendril) {
-        let id = self.push(NodeData::Doctype { name: name.to_string(), public_id: public_id.to_string(), system_id: system_id.to_string() });
-        self.append_node(DOCUMENT, id);
+        let id = self.0.borrow_mut().push(NodeData::Doctype { name: name.to_string(), public_id: public_id.to_string(), system_id: system_id.to_string() });
+        self.append(&DOCUMENT, NodeOrText::AppendNode(id));
     }
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
-        match self.nodes.borrow()[*target].data {
+        match self.0.borrow().nodes[*target].data {
             NodeData::Element { template_contents: Some(t), .. } => t, _ => panic!("get_template_contents called on a non-template node")
         }
     }
 
     fn same_node(&self, x: &NodeId, y: &NodeId) -> bool { x == y }
 
-    fn set_quirks_mode(&self, mode: QuirksMode) { self.quirks.set(mode); }
+    fn set_quirks_mode(&self, mode: QuirksMode) { self.0.borrow_mut().quirks_mode = mode; }
 
     fn append_before_sibling(&self, sibling: &NodeId, new_node: NodeOrText<NodeId>) {
-        match new_node {
-            NodeOrText::AppendText(text) => {
-                let (parent, index) = self.parent_and_index(*sibling);
-                {
-                    let mut nodes = self.nodes.borrow_mut();
-                    if index > 0 {
-                        let prev = nodes[parent].children[index - 1];
-                        if let NodeData::Text { contents } = &mut nodes[prev].data { contents.push_str(&text); return; }
-                    }
-                }
-                let id = self.push(NodeData::Text { contents: text.to_string() });
-                self.insert_at(parent, index, id);
-            }
-            NodeOrText::AppendNode(id) => {
-                self.detach(id);
-                let (parent, index) = self.parent_and_index(*sibling);
-                self.insert_at(parent, index, id);
-            }
-        }
+        let mut dom = self.0.borrow_mut();
+        let parent = dom.parent(*sibling).expect("sibling has no parent");
+        dom.insert_parsed(parent, Some(*sibling), new_node);
     }
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
-        let mut nodes = self.nodes.borrow_mut();
-        if let NodeData::Element { attrs: existing, .. } = &mut nodes[*target].data {
+        let mut dom = self.0.borrow_mut();
+        if let NodeData::Element { attrs: existing, .. } = &mut dom.nodes[*target].data {
             for attr in attrs { if !existing.iter().any(|(n, _)| *n == attr.name) { existing.push((attr.name, attr.value.to_string())); } }
         }
     }
 
-    fn remove_from_parent(&self, target: &NodeId) { self.detach(*target); }
+    fn remove_from_parent(&self, target: &NodeId) { self.0.borrow_mut().detach(*target); }
 
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
-        let mut nodes = self.nodes.borrow_mut();
-        let kids = std::mem::take(&mut nodes[*node].children);
-        for &k in &kids { nodes[k].parent = Some(*new_parent); }
-        nodes[*new_parent].children.extend(kids);
+        let mut dom = self.0.borrow_mut();
+        let index = dom.children(*new_parent).len();
+        let children = std::mem::take(&mut dom.nodes[*node].children);
+        dom.splice(*new_parent, index..index, children);
     }
 }
 
@@ -442,7 +406,7 @@ fn drive<S: TokenSink>(tok: &Tokenizer<S>, html: &str) {
 
 /// Parse a complete HTML document. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH): deeper content parses flattened at the cap.
 pub fn parse(html: &str) -> Dom {
-    let tb = TreeBuilder::new(Sink::new(), TreeBuilderOpts::default());
+    let tb = TreeBuilder::new(Sink::default(), TreeBuilderOpts::default());
     let tok = Tokenizer::new(DepthCap::new(tb), TokenizerOpts::default());
     drive(&tok, html);
     tok.sink.into_inner().sink.finish()
@@ -450,24 +414,14 @@ pub fn parse(html: &str) -> Dom {
 
 /// Parse an HTML fragment as the children of a `context` element (spec fragment parsing; `"body"` matches what browsers do for `innerHTML` on ordinary content). The result's document node holds the fragment's nodes directly. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH).
 pub fn parse_fragment(html: &str, context: &str) -> Dom {
-    let sink = Sink::new();
+    let sink = Sink::default();
     let name = QualName::new(None, ns!(html), LocalName::from(context));
     let context_elem = html5ever::interface::create_element(&sink, name, Vec::new());
     let tb = TreeBuilder::new_for_fragment(sink, context_elem, None, TreeBuilderOpts::default());
     let tok_opts = TokenizerOpts { initial_state: Some(tb.tokenizer_state_for_context_elem(false)), ..Default::default() };
     let tok = Tokenizer::new(DepthCap::new(tb), tok_opts);
     drive(&tok, html);
-    into_fragment(tok.sink.into_inner().sink.finish())
-}
-
-/// Fragment parses wrap their content in a synthetic `<html>` element: splice that wrapper's children up into the document node.
-fn into_fragment(mut dom: Dom) -> Dom {
-    let wrapper = dom.nodes[DOCUMENT].children.iter().copied().find(|&c| matches!(dom.nodes[c].data, NodeData::Element { .. }));
-    if let Some(w) = wrapper {
-        let kids = std::mem::take(&mut dom.nodes[w].children);
-        for &k in &kids { dom.nodes[k].parent = Some(DOCUMENT); }
-        let pos = dom.nodes[DOCUMENT].children.iter().position(|&c| c == w).unwrap();
-        dom.nodes[DOCUMENT].children.splice(pos..=pos, kids);
-    }
+    let mut dom = tok.sink.into_inner().sink.finish();
+    dom.unwrap(dom.children(DOCUMENT)[0]).expect("html5ever wraps fragments in a synthetic html element");
     dom
 }

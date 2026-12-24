@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use html5ever::LocalName;
-use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult};
+use html5ever::tokenizer::{Tag, TagKind, Token, TokenSink, TokenSinkResult};
 
 /// Maximum element nesting depth, matching Chromium.
 pub const MAX_DEPTH: usize = 512;
@@ -26,41 +26,42 @@ fn closes_same(name: &str) -> bool {
     )
 }
 
-pub struct DepthCap<S> { inner: S, open: RefCell<Vec<LocalName>>, swallowed: RefCell<Vec<LocalName>> }
+/// `open` holds every open element, including those past the cap whose tags the tree builder never sees.
+pub struct DepthCap<S> { inner: S, open: RefCell<Vec<LocalName>> }
 
 impl<S> DepthCap<S> {
-    pub fn new(inner: S) -> DepthCap<S> { DepthCap { inner, open: RefCell::new(Vec::new()), swallowed: RefCell::new(Vec::new()) } }
+    pub fn new(inner: S) -> DepthCap<S> { DepthCap { inner, open: RefCell::new(Vec::new()) } }
 
     pub fn into_inner(self) -> S { self.inner }
+}
+
+impl<S: TokenSink> DepthCap<S> {
+    /// Track `tag`'s effect on the open elements. Returns whether it belongs to an element past the cap.
+    fn past_cap(&self, tag: &Tag) -> bool {
+        let mut open = self.open.borrow_mut();
+        match tag.kind {
+            TagKind::StartTag => {
+                // The html tree construction algorithm ignores the self-closing slash except in foreign (SVG/MathML) content.
+                if is_void(&tag.name) || tag.self_closing && self.inner.adjusted_current_node_present_but_not_in_html_namespace() { return false; }
+                if !(closes_same(&tag.name) && open.last() == Some(&tag.name)) { open.push(tag.name.clone()); }
+                open.len() > MAX_DEPTH
+            }
+            TagKind::EndTag => {
+                // Look back a bounded distance, so unmatched end tags in very deep input stay cheap.
+                let from = open.len().saturating_sub(MAX_DEPTH);
+                let Some(at) = open[from..].iter().rposition(|n| *n == tag.name).map(|i| from + i) else { return false };
+                open.truncate(at);
+                at >= MAX_DEPTH
+            }
+        }
+    }
 }
 
 impl<S: TokenSink> TokenSink for DepthCap<S> {
     type Handle = S::Handle;
 
     fn process_token(&self, token: Token, line_number: u64) -> TokenSinkResult<S::Handle> {
-        if let Token::TagToken(tag) = &token {
-            match tag.kind {
-                TagKind::StartTag => {
-                    // The html tree construction algorithm ignores the
-                    // self-closing slash except in foreign (SVG/MathML)
-                    // content, so only skip counting there or for voids.
-                    let foreign_self_closing = tag.self_closing && self.inner.adjusted_current_node_present_but_not_in_html_namespace();
-                    if !is_void(&tag.name) && !foreign_self_closing {
-                        let mut open = self.open.borrow_mut();
-                        if closes_same(&tag.name) && open.last() == Some(&tag.name) {
-                            // replaces its sibling: depth unchanged
-                        } else if open.len() >= MAX_DEPTH { self.swallowed.borrow_mut().push(tag.name.clone()); return TokenSinkResult::Continue; }
-                        else { open.push(tag.name.clone()); }
-                    }
-                }
-                TagKind::EndTag => {
-                    let mut swallowed = self.swallowed.borrow_mut();
-                    if swallowed.last() == Some(&tag.name) { swallowed.pop(); return TokenSinkResult::Continue; }
-                    let mut open = self.open.borrow_mut();
-                    if let Some(pos) = open.iter().rposition(|n| *n == tag.name) { open.truncate(pos); }
-                }
-            }
-        }
+        if let Token::TagToken(tag) = &token && self.past_cap(tag) { return TokenSinkResult::Continue; }
         self.inner.process_token(token, line_number)
     }
 

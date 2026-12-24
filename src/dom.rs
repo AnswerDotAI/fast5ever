@@ -28,7 +28,7 @@ pub fn attr_name(name: &QualName) -> Cow<'_, str> {
 #[derive(Debug, Clone)]
 pub enum NodeData {
     Document, Doctype { name: String, public_id: String, system_id: String }, Text { contents: String }, Comment { contents: String },
-    Element { name: QualName, attrs: Vec<(QualName, String)>, template_contents: Option<NodeId> }, ProcessingInstruction { target: String, contents: String }
+    Element { name: QualName, attrs: Vec<(QualName, String)>, template_contents: Option<NodeId> }
 }
 
 #[derive(Debug, Clone)]
@@ -122,18 +122,11 @@ impl Dom {
 
     /// Deep-copy `id` (and its subtree) from `other` into this arena, returning the copy's id, detached. The importing side of a cross-tree splice.
     pub fn import(&mut self, other: &Dom, id: NodeId) -> NodeId {
-        let data = match &other.nodes[id].data {
-            NodeData::Element { name, attrs, template_contents } => {
-                NodeData::Element { name: name.clone(), attrs: attrs.clone(), template_contents: template_contents.map(|t| self.import(other, t)) }
-            }
-            other_data => other_data.clone(),
-        };
+        let mut data = other.get(id).data.clone();
+        if let NodeData::Element { template_contents: Some(contents), .. } = &mut data { *contents = self.import(other, *contents); }
         let new_id = self.push(data);
-        for child in other.nodes[id].children.clone() {
-            let c = self.import(other, child);
-            self.nodes[c].parent = Some(new_id);
-            self.nodes[new_id].children.push(c);
-        }
+        let children = other.children(id).iter().map(|&child| self.import(other, child)).collect();
+        self.splice(new_id, 0..0, children);
         new_id
     }
 
@@ -250,10 +243,8 @@ impl Dom {
 
     /// Serialize: elements include themselves, document nodes serialize their children (the fragment/document markup).
     pub fn to_html(&self, id: NodeId) -> String {
-        let scope = match self.nodes[id].data { NodeData::Document => TraversalScope::ChildrenOnly(None), _ => TraversalScope::IncludeNode };
         let mut buf = Vec::new();
-        html5ever::serialize::serialize(&mut buf, &SerNode { dom: self, id }, SerializeOpts { traversal_scope: scope, ..Default::default() })
-            .expect("serializing to a Vec cannot fail");
+        html5ever::serialize::serialize(&mut buf, &SerNode { dom: self, id }, SerializeOpts::default()).expect("serializing to a Vec cannot fail");
         String::from_utf8(buf).expect("serializer output is UTF-8")
     }
 
@@ -270,23 +261,21 @@ impl Default for Dom { fn default() -> Self { Dom::new() } }
 struct SerNode<'a> { dom: &'a Dom, id: NodeId }
 
 impl Serialize for SerNode<'_> {
-    fn serialize<S: Serializer>(&self, serializer: &mut S, traversal_scope: TraversalScope) -> io::Result<()> {
-        let node = &self.dom.nodes[self.id];
-        if let TraversalScope::ChildrenOnly(_) = traversal_scope {
-            for &child in self.dom.serial_children(self.id) { SerNode { dom: self.dom, id: child }.serialize(serializer, TraversalScope::IncludeNode)?; }
-            return Ok(());
-        }
-        match &node.data {
+    // The node's kind decides the scope: a document writes its children, any other node includes itself.
+    fn serialize<S: Serializer>(&self, serializer: &mut S, _: TraversalScope) -> io::Result<()> {
+        let children = |serializer: &mut S| {
+            self.dom.serial_children(self.id).iter().try_for_each(|&id| SerNode { dom: self.dom, id }.serialize(serializer, TraversalScope::IncludeNode))
+        };
+        match &self.dom.get(self.id).data {
+            NodeData::Document => children(serializer),
             NodeData::Element { name, attrs, .. } => {
                 serializer.start_elem(name.clone(), attrs.iter().map(|(n, v)| (n, v.as_str())))?;
-                for &child in self.dom.serial_children(self.id) { SerNode { dom: self.dom, id: child }.serialize(serializer, TraversalScope::IncludeNode)?; }
+                children(serializer)?;
                 serializer.end_elem(name.clone())
             }
             NodeData::Text { contents } => serializer.write_text(contents),
             NodeData::Comment { contents } => serializer.write_comment(contents),
             NodeData::Doctype { name, .. } => serializer.write_doctype(name),
-            NodeData::ProcessingInstruction { target, contents } => serializer.write_processing_instruction(target, contents),
-            NodeData::Document => Err(io::Error::new(io::ErrorKind::InvalidInput, "document nodes serialize children-only")),
         }
     }
 }
@@ -295,6 +284,8 @@ impl Serialize for SerNode<'_> {
 
 #[derive(Default)]
 struct Sink(RefCell<Dom>);
+
+impl Sink { fn push(&self, data: NodeData) -> NodeId { self.0.borrow_mut().push(data) } }
 
 impl Dom {
     // The parser coalesces adjacent text. Public edits must preserve separate text handles.
@@ -305,8 +296,9 @@ impl Dom {
         let id = match child {
             NodeOrText::AppendNode(id) => id,
             NodeOrText::AppendText(text) => {
-                if let Some(&prev) = children[..index].last() {
-                    if let NodeData::Text { contents } = &mut self.nodes[prev].data { contents.push_str(&text); return; }
+                if let Some(&prev) = children[..index].last() && let NodeData::Text { contents } = &mut self.nodes[prev].data {
+                    contents.push_str(&text);
+                    return;
                 }
                 self.create_text(&text)
             }
@@ -345,25 +337,22 @@ impl TreeSink for Sink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
-        let template_contents = flags.template.then(|| self.0.borrow_mut().push(NodeData::Document));
-        self.0.borrow_mut().push(NodeData::Element { name, attrs: attrs.into_iter().map(|a| (a.name, a.value.to_string())).collect(), template_contents })
+        let template_contents = flags.template.then(|| self.push(NodeData::Document));
+        self.push(NodeData::Element { name, attrs: attrs.into_iter().map(|a| (a.name, a.value.to_string())).collect(), template_contents })
     }
 
-    fn create_comment(&self, text: StrTendril) -> NodeId { self.0.borrow_mut().push(NodeData::Comment { contents: text.to_string() }) }
+    fn create_comment(&self, text: StrTendril) -> NodeId { self.push(NodeData::Comment { contents: text.to_string() }) }
 
-    fn create_pi(&self, target: StrTendril, data: StrTendril) -> NodeId {
-        self.0.borrow_mut().push(NodeData::ProcessingInstruction { target: target.to_string(), contents: data.to_string() })
-    }
+    fn create_pi(&self, _: StrTendril, _: StrTendril) -> NodeId { unreachable!("HTML has no processing instructions") }
 
     fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) { self.0.borrow_mut().insert_parsed(*parent, None, child); }
 
     fn append_based_on_parent_node(&self, element: &NodeId, prev_element: &NodeId, child: NodeOrText<NodeId>) {
-        let has_parent = self.0.borrow().nodes[*element].parent.is_some();
-        if has_parent { self.append_before_sibling(element, child); } else { self.append(prev_element, child); }
+        if self.0.borrow().parent(*element).is_some() { self.append_before_sibling(element, child) } else { self.append(prev_element, child) }
     }
 
     fn append_doctype_to_document(&self, name: StrTendril, public_id: StrTendril, system_id: StrTendril) {
-        let id = self.0.borrow_mut().push(NodeData::Doctype { name: name.to_string(), public_id: public_id.to_string(), system_id: system_id.to_string() });
+        let id = self.push(NodeData::Doctype { name: name.to_string(), public_id: public_id.to_string(), system_id: system_id.to_string() });
         self.append(&DOCUMENT, NodeOrText::AppendNode(id));
     }
 

@@ -46,16 +46,16 @@ pub struct Document;
 
 /// Wrap `id` in the concrete class matching its node kind.
 fn make_node(py: Python<'_>, dom: Arc<RwLock<Dom>>, id: NodeId) -> PyResult<Py<PyAny>> {
-    enum Kind { Doc, El, Text, Comment, Doctype, Other }
+    enum Kind { Doc, El, Text, Comment, Doctype }
     let kind = match &dom.read().unwrap().get(id).data {
         NodeData::Document => Kind::Doc, NodeData::Element { .. } => Kind::El, NodeData::Text { .. } => Kind::Text, NodeData::Comment { .. } => Kind::Comment,
-        NodeData::Doctype { .. } => Kind::Doctype, NodeData::ProcessingInstruction { .. } => Kind::Other
+        NodeData::Doctype { .. } => Kind::Doctype
     };
     let init = PyClassInitializer::from(Node { dom, id });
     Ok(match kind {
         Kind::Doc => Py::new(py, init.add_subclass(Document))?.into_any(), Kind::El => Py::new(py, init.add_subclass(Element))?.into_any(),
         Kind::Text => Py::new(py, init.add_subclass(Text))?.into_any(), Kind::Comment => Py::new(py, init.add_subclass(Comment))?.into_any(),
-        Kind::Doctype => Py::new(py, init.add_subclass(Doctype))?.into_any(), Kind::Other => Py::new(py, init)?.into_any()
+        Kind::Doctype => Py::new(py, init.add_subclass(Doctype))?.into_any()
     })
 }
 
@@ -89,15 +89,14 @@ impl Node {
         self.dom.read().unwrap().attr(self.id, &attr).map(str::to_string).ok_or_else(|| PyAttributeError::new_err(name.to_string()))
     }
 
-    /// Element tag name, or `#document`, `#text`, `#comment`, `#doctype`, or `#pi`.
+    /// Element tag name, or `#document`, `#text`, `#comment`, or `#doctype`.
     ///
     /// Assign `el.name = 'details'` to rename an element in place while keeping its namespace, attributes and children. Raises `ValueError` on non-elements.
     #[getter]
     fn name(&self) -> String {
         match &self.dom.read().unwrap().get(self.id).data {
             NodeData::Document => "#document".into(), NodeData::Doctype { .. } => "#doctype".into(), NodeData::Text { .. } => "#text".into(),
-            NodeData::Comment { .. } => "#comment".into(), NodeData::ProcessingInstruction { .. } => "#pi".into(),
-            NodeData::Element { name, .. } => name.local.to_string()
+            NodeData::Comment { .. } => "#comment".into(), NodeData::Element { name, .. } => name.local.to_string()
         }
     }
 
@@ -211,8 +210,7 @@ impl Node {
         match &self.dom.read().unwrap().get(self.id).data {
             NodeData::Document => "<Document>".into(), NodeData::Element { name, .. } => format!("<Element {}>", name.local),
             NodeData::Text { contents } => format!("<Text {}>", preview(contents)),
-            NodeData::Comment { contents } => format!("<Comment {}>", preview(contents)), NodeData::Doctype { name, .. } => format!("<Doctype {name}>"),
-            NodeData::ProcessingInstruction { .. } => "<Node #pi>".into()
+            NodeData::Comment { contents } => format!("<Comment {}>", preview(contents)), NodeData::Doctype { name, .. } => format!("<Doctype {name}>")
         }
     }
 

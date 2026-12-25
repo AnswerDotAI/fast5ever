@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use pyo3::exceptions::{PyAttributeError, PyKeyError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyIterator, PyList, PyTuple};
 
@@ -306,6 +306,7 @@ impl Attrs {
     /// Remove and return `key`, or return `default` when given; raises `KeyError` if absent with no default.
     #[pyo3(signature = (key, *default))]
     fn pop(&self, py: Python<'_>, key: &str, default: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
+        if default.len() > 1 { return Err(PyTypeError::new_err(format!("pop expected at most 2 arguments, got {}", default.len() + 1))); }
         match self.dom.write().unwrap().remove_attr(self.id, key).map_err(py_error)? {
             Some(v) => Ok(v.into_pyobject(py)?.into_any().unbind()), None if default.is_empty() => Err(PyKeyError::new_err(key.to_string())),
             None => Ok(default.get_item(0)?.unbind())

@@ -204,6 +204,10 @@ def test_cycle_rejected():
     div = frag.children[0]
     with pytest.raises(ValueError): div.children[0].append_child(div)
     with pytest.raises(ValueError): div.append_child(frag)
+    tpl = parse_fragment('<template><p>t</p></template>').children[0]
+    with pytest.raises(ValueError): tpl.content.append_child(tpl)
+    with pytest.raises(ValueError): tpl.content.children[0].append_child(tpl)
+    with pytest.raises(ValueError): Text('a').append_child(Text('b'))
 
 
 def test_template():
@@ -277,6 +281,8 @@ def test_attrs_iteration_and_update():
     assert a == {'id': 'a', 'class': 'k', 'data-x': 'y'}
     assert a.pop('data-x') == 'y' and a.pop('data-x', None) is None
     with pytest.raises(KeyError): a.pop('data-x')
+    with pytest.raises(TypeError): a.pop('id', 'd1', 'd2')
+    assert a['id'] == 'a'
 
 
 def test_attrs_as_node_properties():

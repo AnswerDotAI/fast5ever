@@ -1,4 +1,4 @@
-use fast5ever::{DOCUMENT, NodeData, parse_fragment};
+use fast5ever::{DOCUMENT, DomError, NodeData, parse, parse_fragment};
 use html5ever::ns;
 
 #[test]
@@ -40,4 +40,18 @@ fn qualified_attr_mutation_preserves_namespace() {
     assert_eq!(dom.attr(a, "xlink:href"), Some("changed"));
     assert_eq!(dom.remove_attr(a, "xlink:href"), Ok(Some("changed".into())));
     assert_eq!(dom.attr(a, "href"), Some("local"));
+}
+
+#[test]
+fn insert_before_rejects_non_containers_and_template_cycles() {
+    let mut dom = parse("<!DOCTYPE html>text<!--c--><div><template><template><p></p></template></template></div>");
+    let body = dom.element_children(dom.element_children(DOCUMENT)[0])[1];
+    let (text, comment, div) = (dom.children(body)[0], dom.children(body)[1], dom.children(body)[2]);
+    for node in [dom.children(DOCUMENT)[0], text, comment] { assert_eq!(dom.append_child(node, div), Err(DomError::NotAnElement)); }
+    let tpl = |n| match dom.get(n).data { NodeData::Element { template_contents: Some(c), .. } => c, _ => panic!() };
+    let outer = dom.children(div)[0];
+    let outer_doc = tpl(outer);
+    let inner_doc = tpl(dom.children(outer_doc)[0]);
+    let p = dom.children(inner_doc)[0];
+    for (dst, src) in [(outer_doc, outer), (p, div), (inner_doc, outer_doc)] { assert_eq!(dom.append_child(dst, src), Err(DomError::WouldCycle)); }
 }

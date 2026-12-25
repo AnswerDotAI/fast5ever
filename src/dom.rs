@@ -182,7 +182,11 @@ impl Dom {
     fn is_ancestor(&self, maybe_ancestor: NodeId, mut node: NodeId) -> bool {
         loop {
             if node == maybe_ancestor { return true; }
-            match self.nodes[node].parent { Some(p) => node = p, None => return false }
+            if let Some(p) = self.nodes[node].parent { node = p; }
+            else if node != DOCUMENT && matches!(self.nodes[node].data, NodeData::Document)
+                && let Some(host) = self.nodes.iter().position(|n| matches!(n.data, NodeData::Element { template_contents: Some(t), .. } if t == node)) {
+                    node = host;
+                } else { return false; }
         }
     }
 
@@ -195,15 +199,18 @@ impl Dom {
 
     /// Insert `child` before `reference` (`None` appends). A document node splices its children instead (and is left empty).
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError> {
+        if !matches!(self.nodes[parent].data, NodeData::Document | NodeData::Element { .. }) { return Err(DomError::NotAnElement); }
         if self.is_ancestor(child, parent) { return Err(DomError::WouldCycle); }
-        let children = self.children(parent);
         let mut index = self.insertion_index(parent, reference)?;
-        let ids = if matches!(self.nodes[child].data, NodeData::Document) { std::mem::take(&mut self.nodes[child].children) } else {
-            if self.parent(child) == Some(parent) && children[..index].contains(&child) { index -= 1; }
+        if matches!(self.nodes[child].data, NodeData::Document) {
+            let ids = std::mem::take(&mut self.nodes[child].children);
+            self.splice(parent, index..index, ids);
+        } else {
+            if self.parent(child) == Some(parent) && self.children(parent)[..index].contains(&child) { index -= 1; }
             self.detach(child);
-            vec![child]
-        };
-        self.splice(parent, index..index, ids);
+            self.nodes[child].parent = Some(parent);
+            self.nodes[parent].children.insert(index, child);
+        }
         Ok(())
     }
 

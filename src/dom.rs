@@ -87,7 +87,7 @@ impl Dom {
 
     pub fn parent(&self, id: NodeId) -> Option<NodeId> { self.nodes[id].parent }
 
-    /// Element ids in document order from `id` (inclusive when `id` is an element).
+    /// Node ids in document order from `id` (inclusive), walking `<template>` contents in place of their structural children.
     pub fn descendants(&self, id: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut stack = vec![id];
@@ -257,8 +257,12 @@ impl Dom {
 
     /// Concatenated contents of all text descendants (raw text included).
     pub fn to_text(&self, id: NodeId) -> String {
+        if let NodeData::Text { contents } = &self.nodes[id].data { return contents.clone(); }
         let mut out = String::new();
-        for n in self.descendants(id) { if let NodeData::Text { contents } = &self.nodes[n].data { out.push_str(contents); } }
+        let mut stack: Vec<NodeId> = self.serial_children(id).iter().rev().copied().collect();
+        while let Some(n) = stack.pop() {
+            if let NodeData::Text { contents } = &self.nodes[n].data { out.push_str(contents); } else { stack.extend(self.serial_children(n).iter().rev()); }
+        }
         out
     }
 }

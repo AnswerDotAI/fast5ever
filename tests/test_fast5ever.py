@@ -102,7 +102,10 @@ def test_element_queries():
     assert a.is_tag('a') and a not in root.element_children
 
 
-def test_to_text(): assert parse_fragment('<p>a<b>b</b></p><p>c</p>').to_text() == 'abc'
+def test_to_text():
+    assert parse_fragment('<p>a<b>b</b></p><p>c</p>').to_text() == 'abc'
+    assert Text('leaf').to_text() == 'leaf'
+    assert parse_fragment('<template><p>t</p></template>').to_text() == 't'
 
 
 def test_repr():

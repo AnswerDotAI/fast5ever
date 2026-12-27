@@ -9,7 +9,7 @@ use html5ever::buffer_queue::BufferQueue;
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::serialize::{Serialize, SerializeOpts, Serializer, TraversalScope};
 use html5ever::tendril::StrTendril;
-use html5ever::tokenizer::{TokenSink, Tokenizer, TokenizerOpts};
+use html5ever::tokenizer::{Tokenizer, TokenizerOpts};
 use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
 use html5ever::{Attribute, LocalName, Namespace, QualName, ns};
 
@@ -401,31 +401,26 @@ impl TreeSink for Sink {
 }
 
 /// Drive `html` through the tokenizer until done (scripts don't block us).
-fn drive<S: TokenSink>(tok: &Tokenizer<S>, html: &str) {
+fn drive(tb: TreeBuilder<NodeId, Sink>, tok_opts: TokenizerOpts, html: &str) -> Dom {
+    let tok = Tokenizer::new(DepthCap::new(tb), tok_opts);
     let input = BufferQueue::default();
     input.push_back(StrTendril::from(html));
     while !matches!(tok.feed(&input), TokenizerResult::Done) {}
     tok.end();
+    tok.sink.inner.sink.finish()
 }
 
 /// Parse a complete HTML document. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH): deeper content parses flattened at the cap.
-pub fn parse(html: &str) -> Dom {
-    let tb = TreeBuilder::new(Sink::default(), TreeBuilderOpts::default());
-    let tok = Tokenizer::new(DepthCap::new(tb), TokenizerOpts::default());
-    drive(&tok, html);
-    tok.sink.into_inner().sink.finish()
-}
+pub fn parse(html: &str) -> Dom { drive(TreeBuilder::new(Sink::default(), TreeBuilderOpts::default()), TokenizerOpts::default(), html) }
 
-/// Parse an HTML fragment as the children of a `context` element (spec fragment parsing; `"body"` matches what browsers do for `innerHTML` on ordinary content). The result's document node holds the fragment's nodes directly. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH).
+/// Parse an HTML fragment as the children of a `context` element (spec fragment parsing; `"body"` matches what browsers do for `innerHTML` on ordinary content). The result's document node holds the parsed children directly. Nesting is capped Chromium-style at [`MAX_DEPTH`](crate::MAX_DEPTH).
 pub fn parse_fragment(html: &str, context: &str) -> Dom {
     let sink = Sink::default();
     let name = QualName::new(None, ns!(html), LocalName::from(context));
     let context_elem = html5ever::interface::create_element(&sink, name, Vec::new());
     let tb = TreeBuilder::new_for_fragment(sink, context_elem, None, TreeBuilderOpts::default());
     let tok_opts = TokenizerOpts { initial_state: Some(tb.tokenizer_state_for_context_elem(false)), ..Default::default() };
-    let tok = Tokenizer::new(DepthCap::new(tb), tok_opts);
-    drive(&tok, html);
-    let mut dom = tok.sink.into_inner().sink.finish();
+    let mut dom = drive(tb, tok_opts, html);
     dom.unwrap(dom.children(DOCUMENT)[0]).expect("html5ever wraps fragments in a synthetic html element");
     dom
 }

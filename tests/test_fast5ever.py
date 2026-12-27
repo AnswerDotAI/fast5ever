@@ -277,24 +277,15 @@ def test_template_content():
 
 def test_attrs_iteration_and_update():
     a = parse_fragment('<p id="a" class="c">x</p>').children[0].attrs
-    assert list(a) == ['id', 'class'] and a.keys() == ['id', 'class']
-    assert a.values() == ['a', 'c'] and a.items() == [('id', 'a'), ('class', 'c')]
+    assert list(a) == list(a.keys()) == ['id', 'class']
+    assert list(a.values()) == ['a', 'c'] and list(a.items()) == [('id', 'a'), ('class', 'c')]
     assert dict(a) == {'id': 'a', 'class': 'c'} and repr(a) == "{'id': 'a', 'class': 'c'}"
-    a.update({'class': 'k', 'data-x': 'y'})
+    a.update({'class': 'k'}, **{'data-x': 'y'})
     assert a == {'id': 'a', 'class': 'k', 'data-x': 'y'}
     assert a.pop('data-x') == 'y' and a.pop('data-x', None) is None
     with pytest.raises(KeyError): a.pop('data-x')
     with pytest.raises(TypeError): a.pop('id', 'd1', 'd2')
     assert a['id'] == 'a'
-
-
-def test_attrs_as_node_properties():
-    el = parse_fragment('<p data-op="mediawiki:magic" custom-style="Lead" name="n"></p>').children[0]
-    assert el.data_op == 'mediawiki:magic' and el.custom_style == 'Lead'
-    assert el.name == 'p' and el.attrs['name'] == 'n'   # real node properties win
-    el.attrs['data-op'] = 'mediawiki:transclude'
-    assert el.data_op == 'mediawiki:transclude'
-    with pytest.raises(AttributeError): el.missing
 
 
 @pytest.mark.parametrize('pairs', [
@@ -306,8 +297,8 @@ def test_qualified_attrs(pairs):
     frag = parse_fragment(f'<svg><a {src}></a></svg>')
     a = frag.children[0].children[0].attrs
     assert dict(a) == dict(pairs) and a == dict(pairs)
-    assert len(a) == 2 and list(a) == a.keys() == [k for k, v in pairs]
-    assert a.items() == pairs and a.values() == [v for k, v in pairs]
+    assert len(a) == 2 and list(a) == list(a.keys()) == [k for k, v in pairs]
+    assert list(a.items()) == pairs and list(a.values()) == [v for k, v in pairs]
     a.update({'href': 'new-local', 'xlink:href': 'new-foreign'})
     assert a['href'] == 'new-local' and a['xlink:href'] == 'new-foreign'
     assert 'xlink:href="new-foreign"' in frag.to_html()

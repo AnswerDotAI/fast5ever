@@ -27,13 +27,9 @@ fn closes_same(name: &str) -> bool {
 }
 
 /// `open` holds every open element, including those past the cap whose tags the tree builder never sees.
-pub struct DepthCap<S> { inner: S, open: RefCell<Vec<LocalName>> }
+pub struct DepthCap<S> { pub(crate) inner: S, open: RefCell<Vec<LocalName>> }
 
-impl<S> DepthCap<S> {
-    pub fn new(inner: S) -> DepthCap<S> { DepthCap { inner, open: RefCell::new(Vec::new()) } }
-
-    pub fn into_inner(self) -> S { self.inner }
-}
+impl<S> DepthCap<S> { pub fn new(inner: S) -> DepthCap<S> { DepthCap { inner, open: RefCell::new(Vec::new()) } } }
 
 impl<S: TokenSink> DepthCap<S> {
     /// Track `tag`'s effect on the open elements. Returns whether it belongs to an element past the cap.

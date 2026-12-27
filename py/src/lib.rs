@@ -1,10 +1,10 @@
-//! Python bindings: `parse`/`parse_fragment`, the `Node` class hierarchy, and the live `Attrs` mapping.
+//! Python bindings: `parse`/`parse_fragment` and the `Node` class hierarchy.
 
 use std::sync::{Arc, RwLock};
 
-use pyo3::exceptions::{PyAttributeError, PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyIterator, PyList, PyTuple};
+use pyo3::types::PyDict;
 
 use fast5ever::{Dom, DomError, NodeData, NodeId, attr_name};
 
@@ -85,12 +85,6 @@ impl Node {
 
 #[pymethods]
 impl Node {
-    /// Read an HTML attribute through Python spelling (`data_op` reads `data-op`). Real node properties take precedence over this fallback.
-    fn __getattr__(&self, name: &str) -> PyResult<String> {
-        let attr = name.replace('_', "-");
-        self.dom.read().unwrap().attr(self.id, &attr).map(str::to_string).ok_or_else(|| PyAttributeError::new_err(name.to_string()))
-    }
-
     /// Element tag name, or `#document`, `#text`, `#comment`, or `#doctype`.
     ///
     /// Assign `el.name = 'details'` to rename an element in place while keeping its namespace, attributes and children. Raises `ValueError` on non-elements.
@@ -109,7 +103,19 @@ impl Node {
     ///
     /// Reads see the current tree and writes (`attrs[k] = v`, `del attrs[k]`) mutate it directly. Empty and read-only on non-elements.
     #[getter]
-    fn attrs(&self) -> Attrs { Attrs { dom: self.dom.clone(), id: self.id } }
+    fn attrs(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> { py.import("fast5ever")?.getattr("Attrs")?.call1((slf,)).map(Bound::unbind) }
+
+    fn _attr(&self, key: &str) -> PyResult<String> {
+        self.dom.read().unwrap().attr(self.id, key).map(str::to_string).ok_or_else(|| PyKeyError::new_err(key.to_string()))
+    }
+
+    fn _set_attr(&self, key: &str, value: &str) -> PyResult<()> { self.dom.write().unwrap().set_attr(self.id, key, value).map_err(py_error) }
+
+    fn _del_attr(&self, key: &str) -> PyResult<()> {
+        match self.dom.write().unwrap().remove_attr(self.id, key).map_err(py_error)? { Some(_) => Ok(()), None => Err(PyKeyError::new_err(key.to_string())) }
+    }
+
+    fn _attr_keys(&self) -> Vec<String> { self.dom.read().unwrap().attrs(self.id).iter().map(|(n, _)| attr_name(n).into_owned()).collect() }
 
     /// Namespace URL for foreign elements (such as SVG or MathML), or `None` for HTML elements and non-elements.
     #[getter]
@@ -254,82 +260,6 @@ impl Comment {
     }
 }
 
-/// Live mapping of an element's attributes in source order.
-///
-/// Supports `attrs[k]`, `attrs[k] = v`, `del attrs[k]`, `in`, `len`, iteration, and equality with any mapping. Keys are qualified names (`href` and `xlink:href` are distinct). Call `dict(attrs)` for a snapshot.
-#[pyclass(frozen, module = "fast5ever.core")]
-pub struct Attrs { dom: Arc<RwLock<Dom>>, id: NodeId }
-
-impl Attrs {
-    fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        for (n, v) in self.dom.read().unwrap().attrs(self.id) { d.set_item(attr_name(n).as_ref(), v)?; }
-        Ok(d)
-    }
-}
-
-#[pymethods]
-impl Attrs {
-    fn __getitem__(&self, key: &str) -> PyResult<String> {
-        self.dom.read().unwrap().attr(self.id, key).map(str::to_string).ok_or_else(|| PyKeyError::new_err(key.to_string()))
-    }
-
-    fn __setitem__(&self, key: &str, value: &str) -> PyResult<()> { self.dom.write().unwrap().set_attr(self.id, key, value).map_err(py_error) }
-
-    fn __delitem__(&self, key: &str) -> PyResult<()> {
-        match self.dom.write().unwrap().remove_attr(self.id, key).map_err(py_error)? { Some(_) => Ok(()), None => Err(PyKeyError::new_err(key.to_string())) }
-    }
-
-    fn __contains__(&self, key: &str) -> bool { self.dom.read().unwrap().attr(self.id, key).is_some() }
-
-    fn __len__(&self) -> usize { self.dom.read().unwrap().attrs(self.id).len() }
-
-    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyIterator>> { Ok(PyList::new(py, self.keys())?.as_any().try_iter()?.unbind()) }
-
-    /// Return attribute names in source order.
-    fn keys(&self) -> Vec<String> { self.dom.read().unwrap().attrs(self.id).iter().map(|(n, _)| attr_name(n).into_owned()).collect() }
-
-    /// Return attribute values in source order.
-    fn values(&self) -> Vec<String> { self.dom.read().unwrap().attrs(self.id).iter().map(|(_, v)| v.clone()).collect() }
-
-    /// Return `(name, value)` pairs in source order.
-    fn items(&self) -> Vec<(String, String)> { self.dom.read().unwrap().attrs(self.id).iter().map(|(n, v)| (attr_name(n).into_owned(), v.clone())).collect() }
-
-    /// Return the value for `key`, or `default` when absent.
-    #[pyo3(signature = (key, default=None))]
-    fn get(&self, py: Python<'_>, key: &str, default: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
-        match self.dom.read().unwrap().attr(self.id, key) {
-            Some(v) => Ok(v.into_pyobject(py)?.into_any().unbind()), None => Ok(default.unwrap_or_else(|| py.None()))
-        }
-    }
-
-    /// Remove and return `key`, or return `default` when given; raises `KeyError` if absent with no default.
-    #[pyo3(signature = (key, *default))]
-    fn pop(&self, py: Python<'_>, key: &str, default: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
-        if default.len() > 1 { return Err(PyTypeError::new_err(format!("pop expected at most 2 arguments, got {}", default.len() + 1))); }
-        match self.dom.write().unwrap().remove_attr(self.id, key).map_err(py_error)? {
-            Some(v) => Ok(v.into_pyobject(py)?.into_any().unbind()), None if default.is_empty() => Err(PyKeyError::new_err(key.to_string())),
-            None => Ok(default.get_item(0)?.unbind())
-        }
-    }
-
-    /// Set every `(key, value)` pair from mapping `other` on this element.
-    fn update(&self, other: &Bound<'_, PyAny>) -> PyResult<()> {
-        for pair in other.call_method0("items")?.try_iter()? {
-            let (k, v): (String, String) = pair?.extract()?;
-            self.dom.write().unwrap().set_attr(self.id, &k, &v).map_err(py_error)?;
-        }
-        Ok(())
-    }
-
-    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let d = self.snapshot(other.py())?;
-        match other.cast::<Attrs>() { Ok(o) => d.eq(o.get().snapshot(other.py())?), Err(_) => d.eq(other) }
-    }
-
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> { Ok(self.snapshot(py)?.to_string()) }
-}
-
 /// Parse a complete HTML document and return its `Document` node.
 #[pyfunction]
 fn parse(py: Python<'_>, html: &str) -> PyResult<Py<Document>> {
@@ -354,6 +284,6 @@ fn parse_fragment(py: Python<'_>, html: &str, context: &str) -> PyResult<Py<Docu
 
 #[pymodule]
 mod core {
-    #[pymodule_export] use super::{Attrs, Comment, Doctype, Document, Element, Node, Text, parse, parse_fragment};
+    #[pymodule_export] use super::{Comment, Doctype, Document, Element, Node, Text, parse, parse_fragment};
     #[allow(non_upper_case_globals)] #[pymodule_export] const __version__: &str = env!("CARGO_PKG_VERSION");
 }

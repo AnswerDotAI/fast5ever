@@ -35,8 +35,6 @@ For element queries:
 - `el.is_tag('a')` matches an HTML anchor, not an SVG anchor. Pass a namespace URL explicitly for foreign elements: `el.is_tag('a', namespace='http://www.w3.org/2000/svg')`. Names are case-sensitive; `.name` remains the local name regardless of namespace.
 - `el.has_class('lead')` checks a complete, case-sensitive class token, separated by HTML's ASCII whitespace. Non-elements return `False` for both predicates.
 
-An undefined Python property reads the corresponding HTML attribute, with underscores converted to hyphens. For example, `el.data_op` reads `data-op`. An absent attribute raises `AttributeError`. Write attributes through `.attrs`.
-
 `el.attrs` is a live mapping in source order. It supports the following operations:
 
 - Read, set, and delete entries with `attrs['k']`, `attrs['k'] = v`, and `del attrs['k']`.

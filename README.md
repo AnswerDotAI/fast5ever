@@ -100,7 +100,7 @@ dom.append_child(p, extra).unwrap();        // a document node splices its child
 assert_eq!(dom.to_html(DOCUMENT), r#"<p class="lead">one<b>!</b></p><p>two</p>"#);
 ```
 
-Read methods use the Python names: `children`, `parent`, `attr`, `to_html`, and `to_text`. Mutation methods return `Result` where Python raises an exception. These include `set_attr`, `set_text`, `append_child`, `insert_before`, `replace_child`, and `detach`.
+Read methods use the Python names: `children`, `parent`, `attr`, `text`, `namespace`, `template_contents`, `to_html`, and `to_text`. Rust also provides a lazy `descendants(id)` iterator in document order. Mutation methods return `Result` where Python raises an exception. These include `set_attr`, `set_text`, `append_child`, `insert_before`, `replace_child`, and `detach`.
 
 Element queries are `dom.element_children(id)`, `dom.tag(id)` (the local name, or `None` for non-elements), `dom.is_tag(id, "a", None)` (`None` selects HTML; `Some(url)` selects another namespace), and `dom.has_class(id, "lead")`.
 

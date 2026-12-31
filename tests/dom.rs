@@ -3,23 +3,29 @@ use html5ever::ns;
 
 #[test]
 fn element_queries_are_shallow_and_namespace_aware() {
-    let dom = parse_fragment("text<!--c--><a class='one two'></a><svg><a/></svg><template><b/></template>", "body");
+    let dom = parse_fragment("text<!--c--><a class='one two'></a><template><b>x</b></template><svg><a/></svg>", "body");
     let els = dom.element_children(DOCUMENT);
     assert_eq!(els.len(), 3);
-    let (a, svg, template) = (els[0], els[1], els[2]);
+    let (a, template, svg) = (els[0], els[1], els[2]);
     let foreign = dom.element_children(svg)[0];
     assert_eq!(dom.tag(a), dom.tag(foreign));
     assert!(dom.is_tag(a, "a", None));
+    assert!(dom.is_tag(a, "a", Some("http://www.w3.org/1999/xhtml")));
     assert!(!dom.is_tag(foreign, "a", None));
     assert!(dom.is_tag(foreign, "a", Some("http://www.w3.org/2000/svg")));
+    assert_eq!((dom.namespace(a), dom.namespace(foreign), dom.namespace(DOCUMENT)), (None, Some("http://www.w3.org/2000/svg"), None));
+    assert_eq!((dom.text(dom.children(DOCUMENT)[0]), dom.text(dom.children(DOCUMENT)[1]), dom.text(a)), (Some("text"), Some("c"), None));
     assert!(dom.has_class(a, "two"));
     assert!(!dom.has_class(a, "tw"));
     assert_eq!(dom.tag(DOCUMENT), None);
     assert!(!dom.is_tag(DOCUMENT, "a", None));
     assert!(!dom.has_class(DOCUMENT, "one"));
     assert!(dom.element_children(template).is_empty());
-    let NodeData::Element { template_contents: Some(content), .. } = dom.get(template).data else { panic!("expected template") };
+    let content = dom.template_contents(template).unwrap();
+    assert_eq!(dom.template_contents(a), None);
     assert!(dom.is_tag(dom.element_children(content)[0], "b", None));
+    assert_eq!(dom.descendants(DOCUMENT).filter_map(|id| dom.tag(id)).collect::<Vec<_>>(), ["a", "template", "b", "svg", "a"]);
+    assert_eq!(dom.to_text(DOCUMENT), "textx");
 }
 
 #[test]
@@ -48,10 +54,23 @@ fn insert_before_rejects_non_containers_and_template_cycles() {
     let body = dom.element_children(dom.element_children(DOCUMENT)[0])[1];
     let (text, comment, div) = (dom.children(body)[0], dom.children(body)[1], dom.children(body)[2]);
     for node in [dom.children(DOCUMENT)[0], text, comment] { assert_eq!(dom.append_child(node, div), Err(DomError::NotAnElement)); }
-    let tpl = |n| match dom.get(n).data { NodeData::Element { template_contents: Some(c), .. } => c, _ => panic!() };
     let outer = dom.children(div)[0];
-    let outer_doc = tpl(outer);
-    let inner_doc = tpl(dom.children(outer_doc)[0]);
+    let outer_doc = dom.template_contents(outer).unwrap();
+    let inner_doc = dom.template_contents(dom.children(outer_doc)[0]).unwrap();
     let p = dom.children(inner_doc)[0];
     for (dst, src) in [(outer_doc, outer), (p, div), (inner_doc, outer_doc)] { assert_eq!(dom.append_child(dst, src), Err(DomError::WouldCycle)); }
+}
+
+#[test]
+fn depth_cap_tracks_real_html5_nesting() {
+    let frag = |s: &str| parse_fragment(s, "body").to_html(DOCUMENT);
+    let nest = |t, n, mid| format!("{}{mid}{}", format!("<{t}>").repeat(n), format!("</{t}>").repeat(n));
+    let table = frag(&format!("<table>{}</table>", "<tr><td>a<td>b".repeat(300)));
+    assert_eq!((table.matches("<tr>").count(), table.matches("<td>").count()), (300, 600));
+    for (n, mid) in [(600, "x"), (512, "<span>")] {
+        let out = frag(&format!("{}<div>ok</div>", nest("div", n, mid)));
+        assert!(out.matches("<div>").count() == 513 && out.ends_with("<div>ok</div>") && !out.contains("<span>"));
+    }
+    let tpl = frag(&nest("template", 600, "x"));
+    assert!(tpl.matches("<template>").count() == 512 && tpl.contains('x'));
 }

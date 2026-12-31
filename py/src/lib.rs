@@ -119,19 +119,13 @@ impl Node {
 
     /// Namespace URL for foreign elements (such as SVG or MathML), or `None` for HTML elements and non-elements.
     #[getter]
-    fn namespace(&self) -> Option<String> {
-        match &self.dom.read().unwrap().get(self.id).data {
-            NodeData::Element { name, .. } if *name.ns != *"http://www.w3.org/1999/xhtml" => Some(name.ns.to_string()), _ => None
-        }
-    }
+    fn namespace(&self) -> Option<String> { self.dom.read().unwrap().namespace(self.id).map(str::to_string) }
 
     /// Own text content for `Text` and `Comment` nodes, or `None` for other kinds.
     ///
     /// Assign `node.text = 'new'` to replace text or comment content in place. Raises `ValueError` on other node kinds.
     #[getter]
-    fn text(&self) -> Option<String> {
-        match &self.dom.read().unwrap().get(self.id).data { NodeData::Text { contents } | NodeData::Comment { contents } => Some(contents.clone()), _ => None }
-    }
+    fn text(&self) -> Option<String> { self.dom.read().unwrap().text(self.id).map(str::to_string) }
 
     #[setter]
     fn set_text(&self, value: &str) -> PyResult<()> { self.dom.write().unwrap().set_text(self.id, value).map_err(py_error) }
@@ -167,7 +161,7 @@ impl Node {
     /// Inert contents of a `<template>` element as a `Document` node, or `None` for other nodes.
     #[getter]
     fn content(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let t = match &self.dom.read().unwrap().get(self.id).data { NodeData::Element { template_contents: Some(t), .. } => Some(*t), _ => None };
+        let t = self.dom.read().unwrap().template_contents(self.id);
         t.map(|t| make_node(py, self.dom.clone(), t)).transpose()
     }
 

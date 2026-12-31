@@ -1,7 +1,7 @@
 //! Vec-indexed arena DOM: html5ever's `TreeSink` on the parse side, its `Serialize` on the way back out, and a small mutation surface between.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::{fmt, io};
 
 use html5ever::TokenizerResult;
@@ -74,10 +74,19 @@ impl Dom {
     /// Local element name, regardless of namespace; `None` for non-elements. Use `is_tag` when matching a name in a particular namespace.
     pub fn tag(&self, id: NodeId) -> Option<&str> { match &self.get(id).data { NodeData::Element { name, .. } => Some(&name.local), _ => None } }
 
+    /// Namespace URL for foreign elements (such as SVG or MathML); `None` for HTML elements and non-elements.
+    pub fn namespace(&self, id: NodeId) -> Option<&str> {
+        match &self.get(id).data { NodeData::Element { name, .. } if name.ns != ns!(html) => Some(&name.ns), _ => None }
+    }
+
     /// Match an exact local name and namespace URL. `None` means the HTML namespace.
     pub fn is_tag(&self, id: NodeId, tag: &str, namespace: Option<&str>) -> bool {
-        matches!(&self.get(id).data, NodeData::Element { name, .. }
-            if name.local.as_ref() == tag && name.ns.as_ref() == namespace.unwrap_or("http://www.w3.org/1999/xhtml"))
+        self.tag(id) == Some(tag) && self.namespace(id) == namespace.filter(|&n| n != &*ns!(html))
+    }
+
+    /// Inert `Document` node holding a `<template>` element's contents, or `None` for other nodes.
+    pub fn template_contents(&self, id: NodeId) -> Option<NodeId> {
+        match self.nodes[id].data { NodeData::Element { template_contents, .. } => template_contents, _ => None }
     }
 
     /// Whether ASCII-whitespace-separated class tokens contain `class` (case-sensitive).
@@ -88,20 +97,17 @@ impl Dom {
     pub fn parent(&self, id: NodeId) -> Option<NodeId> { self.nodes[id].parent }
 
     /// Node ids in document order from `id` (inclusive), walking `<template>` contents in place of their structural children.
-    pub fn descendants(&self, id: NodeId) -> Vec<NodeId> {
-        let mut out = Vec::new();
+    pub fn descendants(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
-            out.push(n);
+        std::iter::from_fn(move || {
+            let n = stack.pop()?;
             stack.extend(self.serial_children(n).iter().rev());
-        }
-        out
+            Some(n)
+        })
     }
 
     /// The children serialization walks: a template element's contents stand in for its (always empty) structural children.
-    fn serial_children(&self, id: NodeId) -> &[NodeId] {
-        match &self.nodes[id].data { NodeData::Element { template_contents: Some(t), .. } => &self.nodes[*t].children, _ => &self.nodes[id].children }
-    }
+    fn serial_children(&self, id: NodeId) -> &[NodeId] { self.children(self.template_contents(id).unwrap_or(id)) }
 
     // --- creation ---
 
@@ -167,6 +173,11 @@ impl Dom {
 
     // --- text ---
 
+    /// Own contents of a text or comment node; `None` for other node kinds.
+    pub fn text(&self, id: NodeId) -> Option<&str> {
+        match &self.nodes[id].data { NodeData::Text { contents } | NodeData::Comment { contents } => Some(contents), _ => None }
+    }
+
     /// Replace the contents of a text or comment node.
     pub fn set_text(&mut self, id: NodeId, text: &str) -> Result<(), DomError> {
         match &mut self.nodes[id].data {
@@ -184,9 +195,8 @@ impl Dom {
             if node == maybe_ancestor { return true; }
             if let Some(p) = self.nodes[node].parent { node = p; }
             else if node != DOCUMENT && matches!(self.nodes[node].data, NodeData::Document)
-                && let Some(host) = self.nodes.iter().position(|n| matches!(n.data, NodeData::Element { template_contents: Some(t), .. } if t == node)) {
-                    node = host;
-                } else { return false; }
+                && let Some(host) = (0..self.nodes.len()).find(|&i| self.template_contents(i) == Some(node)) { node = host; }
+            else { return false; }
         }
     }
 
@@ -232,9 +242,8 @@ impl Dom {
     /// Replace an element with its contents, preserving their order. Template contents are spliced just like ordinary children.
     pub fn unwrap(&mut self, id: NodeId) -> Result<(), DomError> {
         let parent = self.nodes[id].parent.ok_or(DomError::Detached)?;
-        let content = match &self.nodes[id].data {
-            NodeData::Element { template_contents: Some(t), .. } => *t, NodeData::Element { .. } => id, _ => return Err(DomError::NotAnElement)
-        };
+        if self.tag(id).is_none() { return Err(DomError::NotAnElement); }
+        let content = self.template_contents(id).unwrap_or(id);
         if content != id && self.is_ancestor(content, parent) { return Err(DomError::WouldCycle); }
         let pos = self.insertion_index(parent, Some(id))?;
         let children = std::mem::take(&mut self.nodes[content].children);
@@ -257,12 +266,8 @@ impl Dom {
 
     /// Concatenated contents of all text descendants (raw text included).
     pub fn to_text(&self, id: NodeId) -> String {
-        if let NodeData::Text { contents } = &self.nodes[id].data { return contents.clone(); }
         let mut out = String::new();
-        let mut stack: Vec<NodeId> = self.serial_children(id).iter().rev().copied().collect();
-        while let Some(n) = stack.pop() {
-            if let NodeData::Text { contents } = &self.nodes[n].data { out.push_str(contents); } else { stack.extend(self.serial_children(n).iter().rev()); }
-        }
+        for n in self.descendants(id) { if let NodeData::Text { contents } = &self.nodes[n].data { out.push_str(contents); } }
         out
     }
 }
@@ -294,9 +299,24 @@ impl Serialize for SerNode<'_> {
 // --- parsing ---
 
 #[derive(Default)]
-struct Sink(RefCell<Dom>);
+pub(crate) struct Sink { dom: RefCell<Dom>, pub(crate) queried: Cell<NodeId> }
 
-impl Sink { fn push(&self, data: NodeData) -> NodeId { self.0.borrow_mut().push(data) } }
+impl Sink {
+    fn push(&self, data: NodeData) -> NodeId { self.dom.borrow_mut().push(data) }
+
+    pub(crate) fn depth(&self, mut id: NodeId) -> usize {
+        let dom = self.dom.borrow();
+        let mut d = 0usize;
+        while id != DOCUMENT {
+            if let Some(p) = dom.nodes[id].parent {
+                (d, id) = (d + 1, p);
+            // Sink::create_element always pushes a template's Document immediately before its <template> element.
+            } else if id + 1 < dom.nodes.len() && dom.template_contents(id + 1) == Some(id) { id += 1; }
+            else { return 0; }
+        }
+        d
+    }
+}
 
 impl Dom {
     // The parser coalesces adjacent text. Public edits must preserve separate text handles.
@@ -334,14 +354,15 @@ impl TreeSink for Sink {
     type Output = Dom;
     type ElemName<'a> = OwnedElemName;
 
-    fn finish(self) -> Dom { self.0.into_inner() }
+    fn finish(self) -> Dom { self.dom.into_inner() }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}
 
     fn get_document(&self) -> NodeId { DOCUMENT }
 
     fn elem_name<'a>(&'a self, target: &'a NodeId) -> OwnedElemName {
-        match &self.0.borrow().nodes[*target].data {
+        self.queried.set(*target);
+        match &self.dom.borrow().nodes[*target].data {
             NodeData::Element { name, .. } => OwnedElemName { ns: name.ns.clone(), local: name.local.clone() },
             _ => panic!("elem_name called on a non-element node"),
         }
@@ -356,10 +377,10 @@ impl TreeSink for Sink {
 
     fn create_pi(&self, _: StrTendril, _: StrTendril) -> NodeId { unreachable!("HTML has no processing instructions") }
 
-    fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) { self.0.borrow_mut().insert_parsed(*parent, None, child); }
+    fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) { self.dom.borrow_mut().insert_parsed(*parent, None, child); }
 
     fn append_based_on_parent_node(&self, element: &NodeId, prev_element: &NodeId, child: NodeOrText<NodeId>) {
-        if self.0.borrow().parent(*element).is_some() { self.append_before_sibling(element, child) } else { self.append(prev_element, child) }
+        if self.dom.borrow().parent(*element).is_some() { self.append_before_sibling(element, child) } else { self.append(prev_element, child) }
     }
 
     fn append_doctype_to_document(&self, name: StrTendril, public_id: StrTendril, system_id: StrTendril) {
@@ -368,32 +389,30 @@ impl TreeSink for Sink {
     }
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
-        match self.0.borrow().nodes[*target].data {
-            NodeData::Element { template_contents: Some(t), .. } => t, _ => panic!("get_template_contents called on a non-template node")
-        }
+        self.dom.borrow().template_contents(*target).expect("get_template_contents called on a non-template node")
     }
 
     fn same_node(&self, x: &NodeId, y: &NodeId) -> bool { x == y }
 
-    fn set_quirks_mode(&self, mode: QuirksMode) { self.0.borrow_mut().quirks_mode = mode; }
+    fn set_quirks_mode(&self, mode: QuirksMode) { self.dom.borrow_mut().quirks_mode = mode; }
 
     fn append_before_sibling(&self, sibling: &NodeId, new_node: NodeOrText<NodeId>) {
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
         let parent = dom.parent(*sibling).expect("sibling has no parent");
         dom.insert_parsed(parent, Some(*sibling), new_node);
     }
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
         if let NodeData::Element { attrs: existing, .. } = &mut dom.nodes[*target].data {
             for attr in attrs { if !existing.iter().any(|(n, _)| *n == attr.name) { existing.push((attr.name, attr.value.to_string())); } }
         }
     }
 
-    fn remove_from_parent(&self, target: &NodeId) { self.0.borrow_mut().detach(*target); }
+    fn remove_from_parent(&self, target: &NodeId) { self.dom.borrow_mut().detach(*target); }
 
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
-        let mut dom = self.0.borrow_mut();
+        let mut dom = self.dom.borrow_mut();
         let end = dom.children(*new_parent).len();
         let children = std::mem::take(&mut dom.nodes[*node].children);
         dom.splice(*new_parent, end..end, children);

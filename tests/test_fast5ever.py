@@ -265,6 +265,7 @@ def test_text_mutation():
 
 
 def test_template_content():
+    from fast5ever import Span, Template
     frag = parse_fragment('<template><p>t</p></template><p>n</p>')
     tpl = frag.children[0]
     assert tpl.children == []  # contents live outside the child list
@@ -273,6 +274,10 @@ def test_template_content():
     content.children[0].attrs['id'] = 'i'
     assert frag.to_html() == '<template><p id="i">t</p></template><p>n</p>'
     assert frag.children[1].content is None
+    built = Template(Span('hi'))
+    assert isinstance(built.content, Document) and built.to_html() == '<template><span>hi</span></template>'
+    with pytest.raises(ValueError): tpl.append_child(built)
+    with pytest.raises(ValueError): built.append_child(Text('x'))
 
 
 def test_attrs_iteration_and_update():

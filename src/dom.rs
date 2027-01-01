@@ -1,4 +1,4 @@
-//! Vec-indexed arena DOM: html5ever's `TreeSink` on the parse side, its `Serialize` on the way back out, and a small mutation surface between.
+//! Vec-indexed arena DOM: html5ever's `TreeSink` on the parse side, its `HtmlSerializer` on the way back out, and a small mutation surface between.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -7,7 +7,7 @@ use std::{fmt, io};
 use html5ever::TokenizerResult;
 use html5ever::buffer_queue::BufferQueue;
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
-use html5ever::serialize::{Serialize, SerializeOpts, Serializer, TraversalScope};
+use html5ever::serialize::{HtmlSerializer, SerializeOpts, Serializer};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{Tokenizer, TokenizerOpts};
 use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
@@ -32,7 +32,7 @@ pub enum NodeData {
 }
 
 #[derive(Debug, Clone)]
-pub struct Node { pub parent: Option<NodeId>, pub children: Vec<NodeId>, pub data: NodeData }
+pub struct Node { pub parent: Option<NodeId>, pub children: Vec<NodeId>, pub data: NodeData, pub template_host: Option<NodeId> }
 
 /// A structural mutation that cannot be applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub const DOCUMENT: NodeId = 0;
 impl Dom {
     /// An empty tree: just a document node.
     pub fn new() -> Dom {
-        Dom { nodes: vec![Node { parent: None, children: Vec::new(), data: NodeData::Document }], quirks_mode: QuirksMode::NoQuirks }
+        Dom { nodes: vec![Node { parent: None, children: Vec::new(), data: NodeData::Document, template_host: None }], quirks_mode: QuirksMode::NoQuirks }
     }
 
     pub fn get(&self, id: NodeId) -> &Node { &self.nodes[id] }
@@ -111,13 +111,23 @@ impl Dom {
 
     // --- creation ---
 
-    fn push(&mut self, data: NodeData) -> NodeId { self.nodes.push(Node { parent: None, children: Vec::new(), data }); self.nodes.len() - 1 }
+    fn push(&mut self, data: NodeData) -> NodeId {
+        self.nodes.push(Node { parent: None, children: Vec::new(), data, template_host: None });
+        self.nodes.len() - 1
+    }
 
-    /// Create a detached html-namespace element.
+    fn push_element(&mut self, name: QualName, attrs: Vec<(QualName, String)>, template: bool) -> NodeId {
+        let template_contents = template.then(|| self.push(NodeData::Document));
+        let id = self.push(NodeData::Element { name, attrs, template_contents });
+        if let Some(doc) = template_contents { self.nodes[doc].template_host = Some(id); }
+        id
+    }
+
+    /// Create a detached html-namespace element. For `"template"`, allocates inert template contents just like parsed `<template>` elements.
     pub fn create_element(&mut self, name: &str, attrs: &[(&str, &str)]) -> NodeId {
         let qual = QualName::new(None, ns!(html), LocalName::from(name));
         let attrs = attrs.iter().map(|(n, v)| (QualName::new(None, ns!(), LocalName::from(*n)), v.to_string())).collect();
-        self.push(NodeData::Element { name: qual, attrs, template_contents: None })
+        self.push_element(qual, attrs, name == "template")
     }
 
     /// Create a detached text node.
@@ -131,6 +141,7 @@ impl Dom {
         let mut data = other.get(id).data.clone();
         if let NodeData::Element { template_contents: Some(contents), .. } = &mut data { *contents = self.import(other, *contents); }
         let new_id = self.push(data);
+        if let Some(contents) = self.template_contents(new_id) { self.nodes[contents].template_host = Some(new_id); }
         let children = other.children(id).iter().map(|&child| self.import(other, child)).collect();
         self.splice(new_id, 0..0, children);
         new_id
@@ -193,10 +204,8 @@ impl Dom {
     fn is_ancestor(&self, maybe_ancestor: NodeId, mut node: NodeId) -> bool {
         loop {
             if node == maybe_ancestor { return true; }
-            if let Some(p) = self.nodes[node].parent { node = p; }
-            else if node != DOCUMENT && matches!(self.nodes[node].data, NodeData::Document)
-                && let Some(host) = (0..self.nodes.len()).find(|&i| self.template_contents(i) == Some(node)) { node = host; }
-            else { return false; }
+            let Some(p) = self.nodes[node].parent.or(self.nodes[node].template_host) else { return false };
+            node = p;
         }
     }
 
@@ -207,9 +216,9 @@ impl Dom {
     /// Append `child` as `parent`'s last child. A document node splices its children instead (and is left empty).
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> { self.insert_before(parent, child, None) }
 
-    /// Insert `child` before `reference` (`None` appends). A document node splices its children instead (and is left empty).
+    /// Insert `child` before `reference` (`None` appends). A document node splices its children instead (and is left empty). Rejects `<template>` elements; mutate [`template_contents`](Self::template_contents) instead.
     pub fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError> {
-        if !matches!(self.nodes[parent].data, NodeData::Document | NodeData::Element { .. }) { return Err(DomError::NotAnElement); }
+        if !matches!(self.nodes[parent].data, NodeData::Document | NodeData::Element { template_contents: None, .. }) { return Err(DomError::NotAnElement); }
         if self.is_ancestor(child, parent) { return Err(DomError::WouldCycle); }
         let mut index = self.insertion_index(parent, reference)?;
         if matches!(self.nodes[child].data, NodeData::Document) {
@@ -259,9 +268,23 @@ impl Dom {
 
     /// Serialize: elements include themselves, document nodes serialize their children (the fragment/document markup).
     pub fn to_html(&self, id: NodeId) -> String {
-        let mut buf = Vec::new();
-        html5ever::serialize::serialize(&mut buf, &SerNode { dom: self, id }, SerializeOpts::default()).expect("serializing to a Vec cannot fail");
-        String::from_utf8(buf).expect("serializer output is UTF-8")
+        let mut ser = HtmlSerializer::new(Vec::new(), SerializeOpts::default());
+        self.write_node(id, &mut ser).expect("serializing to a Vec cannot fail");
+        String::from_utf8(ser.writer).expect("serializer output is UTF-8")
+    }
+
+    fn write_node(&self, id: NodeId, ser: &mut impl Serializer) -> io::Result<()> {
+        match &self.nodes[id].data {
+            NodeData::Document => self.children(id).iter().try_for_each(|&c| self.write_node(c, ser)),
+            NodeData::Element { name, attrs, .. } => {
+                ser.start_elem(name.clone(), attrs.iter().map(|(n, v)| (n, v.as_str())))?;
+                self.serial_children(id).iter().try_for_each(|&c| self.write_node(c, ser))?;
+                ser.end_elem(name.clone())
+            }
+            NodeData::Text { contents } => ser.write_text(contents),
+            NodeData::Comment { contents } => ser.write_comment(contents),
+            NodeData::Doctype { name, .. } => ser.write_doctype(name),
+        }
     }
 
     /// Concatenated contents of all text descendants (raw text included).
@@ -273,28 +296,6 @@ impl Dom {
 }
 
 impl Default for Dom { fn default() -> Self { Dom::new() } }
-
-struct SerNode<'a> { dom: &'a Dom, id: NodeId }
-
-impl Serialize for SerNode<'_> {
-    // The node's kind decides the scope: a document writes its children, any other node includes itself.
-    fn serialize<S: Serializer>(&self, serializer: &mut S, _: TraversalScope) -> io::Result<()> {
-        let children = |serializer: &mut S| {
-            self.dom.serial_children(self.id).iter().try_for_each(|&id| SerNode { dom: self.dom, id }.serialize(serializer, TraversalScope::IncludeNode))
-        };
-        match &self.dom.get(self.id).data {
-            NodeData::Document => children(serializer),
-            NodeData::Element { name, attrs, .. } => {
-                serializer.start_elem(name.clone(), attrs.iter().map(|(n, v)| (n, v.as_str())))?;
-                children(serializer)?;
-                serializer.end_elem(name.clone())
-            }
-            NodeData::Text { contents } => serializer.write_text(contents),
-            NodeData::Comment { contents } => serializer.write_comment(contents),
-            NodeData::Doctype { name, .. } => serializer.write_doctype(name),
-        }
-    }
-}
 
 // --- parsing ---
 
@@ -308,10 +309,8 @@ impl Sink {
         let dom = self.dom.borrow();
         let mut d = 0usize;
         while id != DOCUMENT {
-            if let Some(p) = dom.nodes[id].parent {
-                (d, id) = (d + 1, p);
-            // Sink::create_element always pushes a template's Document immediately before its <template> element.
-            } else if id + 1 < dom.nodes.len() && dom.template_contents(id + 1) == Some(id) { id += 1; }
+            if let Some(p) = dom.nodes[id].parent { (d, id) = (d + 1, p); }
+            else if let Some(host) = dom.nodes[id].template_host { id = host; }
             else { return 0; }
         }
         d
@@ -369,8 +368,8 @@ impl TreeSink for Sink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
-        let template_contents = flags.template.then(|| self.push(NodeData::Document));
-        self.push(NodeData::Element { name, attrs: attrs.into_iter().map(|a| (a.name, a.value.to_string())).collect(), template_contents })
+        let attrs = attrs.into_iter().map(|a| (a.name, a.value.to_string())).collect();
+        self.dom.borrow_mut().push_element(name, attrs, flags.template)
     }
 
     fn create_comment(&self, text: StrTendril) -> NodeId { self.push(NodeData::Comment { contents: text.to_string() }) }
@@ -413,8 +412,8 @@ impl TreeSink for Sink {
 
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
         let mut dom = self.dom.borrow_mut();
-        let end = dom.children(*new_parent).len();
         let children = std::mem::take(&mut dom.nodes[*node].children);
+        let end = dom.children(*new_parent).len();
         dom.splice(*new_parent, end..end, children);
     }
 }

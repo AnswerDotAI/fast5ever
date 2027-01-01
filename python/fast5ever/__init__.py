@@ -56,13 +56,14 @@ class Attrs(MutableMapping):
 
 def _element(tag, *children, **attrs):
     el = Element(tag, {attrmap(k): v for k, v in attrs.items()})
+    target = el.content or el
     for child in children:
         if isinstance(child, Node): pass
         elif hasattr(child, "__html__"): child = parse_fragment(str(child.__html__()), context=tag)
         elif isinstance(child, NotStr): child = parse_fragment(str(child), context=tag)
         elif isinstance(child, str): child = Text(child)
         else: raise TypeError("element children must be str, Safe, NotStr, or Node")
-        el.append_child(child)
+        target.append_child(child)
     return el
 
 

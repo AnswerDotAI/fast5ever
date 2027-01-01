@@ -53,12 +53,22 @@ fn insert_before_rejects_non_containers_and_template_cycles() {
     let mut dom = parse("<!DOCTYPE html>text<!--c--><div><template><template><p></p></template></template></div>");
     let body = dom.element_children(dom.element_children(DOCUMENT)[0])[1];
     let (text, comment, div) = (dom.children(body)[0], dom.children(body)[1], dom.children(body)[2]);
-    for node in [dom.children(DOCUMENT)[0], text, comment] { assert_eq!(dom.append_child(node, div), Err(DomError::NotAnElement)); }
     let outer = dom.children(div)[0];
+    for node in [dom.children(DOCUMENT)[0], text, comment, outer] { assert_eq!(dom.append_child(node, div), Err(DomError::NotAnElement)); }
     let outer_doc = dom.template_contents(outer).unwrap();
     let inner_doc = dom.template_contents(dom.children(outer_doc)[0]).unwrap();
     let p = dom.children(inner_doc)[0];
     for (dst, src) in [(outer_doc, outer), (p, div), (inner_doc, outer_doc)] { assert_eq!(dom.append_child(dst, src), Err(DomError::WouldCycle)); }
+
+    let mut other = parse_fragment("<span>x</span>", "body");
+    let created = other.create_element("template", &[]);
+    let cdoc = other.template_contents(created).unwrap();
+    assert_eq!(other.append_child(created, other.children(DOCUMENT)[0]), Err(DomError::NotAnElement));
+    other.append_child(cdoc, other.children(DOCUMENT)[0]).unwrap();
+    assert_eq!(other.to_html(created), "<template><span>x</span></template>");
+    let imported = dom.import(&other, created);
+    let idoc = dom.template_contents(imported).unwrap();
+    assert_eq!(dom.append_child(idoc, imported), Err(DomError::WouldCycle));
 }
 
 #[test]
